@@ -257,6 +257,11 @@
 /modules/godot_physics_3d/                    @godotengine/physics
 /modules/godot_physics_3d/**/*.py             @godotengine/physics @godotengine/buildsystem
 /modules/godot_physics_3d/**/SCsub            @godotengine/physics @godotengine/buildsystem
+/modules/godot_physx/                         @uno1982
+/modules/godot_physx/**/*.py                  @uno1982 @godotengine/buildsystem
+/modules/godot_physx/**/SCsub                 @uno1982 @godotengine/buildsystem
+/modules/godot_physx/doc_classes/             @uno1982 @godotengine/documentation
+/modules/godot_physx/editor/                  @uno1982 @godotengine/editor
 /modules/jolt_physics/                        @godotengine/physics @godotengine/jolt-physics
 /modules/jolt_physics/**/*.py                 @godotengine/physics @godotengine/jolt-physics @godotengine/buildsystem
 /modules/jolt_physics/**/SCsub                @godotengine/physics @godotengine/jolt-physics @godotengine/buildsystem

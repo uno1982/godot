@@ -398,7 +398,11 @@ void PhysXFlow3D::_gather_emitters(LocalVector<FlowBackend::Emitter> &r_emitters
 static void gather_point_emitters(PhysXFlow3D *p_flow, std::vector<FlowBackend::PointEmitter> &r_points, AABB &r_emitter_bounds, bool &r_have_bounds) {
 	for (Node *n : p_flow->get_tree()->get_nodes_in_group(PhysXFlowPointEmitter3D::GROUP)) {
 		PhysXFlowPointEmitter3D *e = Object::cast_to<PhysXFlowPointEmitter3D>(n);
-		if (e == nullptr || !e->is_enabled() || !e->is_visible_in_tree() || e->get_point_count() == 0 || e->get_flow() != p_flow) {
+		if (e == nullptr || !e->is_enabled() || !e->is_visible_in_tree() || e->get_flow() != p_flow) {
+			continue;
+		}
+		e->update_from_source();
+		if (e->get_point_count() == 0) {
 			continue;
 		}
 		r_points.emplace_back();

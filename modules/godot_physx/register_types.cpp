@@ -46,6 +46,7 @@
 #ifdef GODOT_PHYSX_FLOW
 #include "flow/physx_flow_3d.h"
 #include "flow/physx_flow_emitter_3d.h"
+#include "flow/physx_flow_point_emitter_3d.h"
 #include "flow/physx_flow_render_effect.h"
 #endif
 #include "nodes/physx_chunk_emitter_3d.h"
@@ -180,6 +181,7 @@ void initialize_godot_physx_module(ModuleInitializationLevel p_level) {
 #ifdef GODOT_PHYSX_FLOW
 		GDREGISTER_CLASS(PhysXFlow3D);
 		GDREGISTER_CLASS(PhysXFlowEmitter3D);
+		GDREGISTER_CLASS(PhysXFlowPointEmitter3D);
 		GDREGISTER_CLASS(PhysXFlowRenderEffect);
 #endif
 	}

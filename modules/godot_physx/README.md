@@ -822,6 +822,16 @@ weapon's nozzle). With `collision` on, an emitter is a solid instead. Physics
 bodies within `collision_range` of the emitters are solids already (box,
 sphere, capsule and cylinder shapes), and moving bodies push the gas.
 
+`PhysXFlowPointEmitter3D` feeds gas from a cloud of points instead of one
+shape (NVIDIA Flow's point emitter): hand it positions each step with
+`set_points()`, and optionally per-point velocities, temperatures, fuels and
+smokes. Each point writes only the cells nearest to it, so points about a cell
+apart (or moving, with `substeps`) make a continuous source. The demo's
+`demo/editor/flow/burning_stream.tscn` sets the MPM liquid flamethrower on fire
+this way: every Nth particle of the stream, at most 3,000, becomes a hot fuel
+point, so the fire follows the arc and keeps burning where the liquid lands
+(RTX 5070: the points cost little on the GPU; the fire itself is ~1.7 ms).
+
 `PhysXFlowRenderEffect` draws every flow with Flow's own ray marcher after
 transparent geometry, self-shadowed by the scene's first `DirectionalLight3D`,
 back to front. It installs itself: with no `Compositor` in the world it puts

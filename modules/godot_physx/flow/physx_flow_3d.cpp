@@ -32,6 +32,7 @@
 
 #include "flow_backend.h"
 #include "physx_flow_emitter_3d.h"
+#include "physx_flow_point_emitter_3d.h"
 #include "physx_flow_render_effect.h"
 
 #include "core/config/engine.h"
@@ -92,6 +93,7 @@ struct PhysXFlow3D::StepQueue {
 		bool readback = false;
 		FlowBackend::Settings settings;
 		LocalVector<FlowBackend::Emitter> emitters;
+		std::vector<FlowBackend::PointEmitter> points;
 	};
 	LocalVector<Step> queue;
 };
@@ -139,7 +141,7 @@ void PhysXFlow3D::_rt_step() {
 		steps->queue.remove_at(0);
 	}
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
-	if (!FlowBackend::grid_step(grid, st.time, st.delta, st.settings, st.emitters.ptr(), (int)st.emitters.size())) {
+	if (!FlowBackend::grid_step(grid, st.time, st.delta, st.settings, st.emitters.ptr(), (int)st.emitters.size(), st.points)) {
 		return;
 	}
 	const bool full = FlowBackend::grid_active_blocks(grid) >= (uint32_t)max_blocks;
@@ -388,6 +390,71 @@ void PhysXFlow3D::_gather_emitters(LocalVector<FlowBackend::Emitter> &r_emitters
 			first = false;
 		} else {
 			r_emitter_bounds.expand_to(xf.origin);
+		}
+	}
+}
+
+// The point emitters feeding p_flow, with their arrays copied (they're simulated on the render thread).
+static void gather_point_emitters(PhysXFlow3D *p_flow, std::vector<FlowBackend::PointEmitter> &r_points, AABB &r_emitter_bounds, bool &r_have_bounds) {
+	for (Node *n : p_flow->get_tree()->get_nodes_in_group(PhysXFlowPointEmitter3D::GROUP)) {
+		PhysXFlowPointEmitter3D *e = Object::cast_to<PhysXFlowPointEmitter3D>(n);
+		if (e == nullptr || !e->is_enabled() || !e->is_visible_in_tree() || e->get_point_count() == 0 || e->get_flow() != p_flow) {
+			continue;
+		}
+		r_points.emplace_back();
+		FlowBackend::PointEmitter &pe = r_points.back();
+		const Transform3D xf = e->get_global_transform();
+		for (int c = 0; c < 3; c++) {
+			for (int r = 0; r < 3; r++) {
+				pe.basis[c][r] = xf.basis.get_column(c)[r];
+			}
+			pe.origin[c] = xf.origin[c];
+		}
+		const PackedVector3Array pos = e->get_points();
+		pe.positions.resize(pos.size() * 3);
+		AABB local;
+		for (int i = 0; i < pos.size(); i++) {
+			pe.positions[i * 3 + 0] = pos[i].x;
+			pe.positions[i * 3 + 1] = pos[i].y;
+			pe.positions[i * 3 + 2] = pos[i].z;
+			if (i == 0) {
+				local = AABB(pos[i], Vector3());
+			} else {
+				local.expand_to(pos[i]);
+			}
+		}
+		const PackedVector3Array vel = e->get_point_velocities();
+		pe.velocities.resize(vel.size() * 3);
+		for (int i = 0; i < vel.size(); i++) {
+			pe.velocities[i * 3 + 0] = vel[i].x;
+			pe.velocities[i * 3 + 1] = vel[i].y;
+			pe.velocities[i * 3 + 2] = vel[i].z;
+		}
+		const PackedFloat32Array temps = e->get_point_temperatures();
+		pe.temperatures.assign(temps.ptr(), temps.ptr() + temps.size());
+		const PackedFloat32Array fuels = e->get_point_fuels();
+		pe.fuels.assign(fuels.ptr(), fuels.ptr() + fuels.size());
+		const PackedFloat32Array smokes = e->get_point_smokes();
+		pe.smokes.assign(smokes.ptr(), smokes.ptr() + smokes.size());
+		const Vector3 v = e->get_velocity();
+		pe.velocity[0] = v.x;
+		pe.velocity[1] = v.y;
+		pe.velocity[2] = v.z;
+		pe.temperature = e->get_temperature();
+		pe.fuel = e->get_fuel();
+		pe.burn = e->get_burn();
+		pe.smoke = e->get_smoke();
+		pe.divergence = e->get_divergence();
+		pe.couple_rate = e->get_couple_rate();
+		pe.substeps = (uint32_t)e->get_substeps();
+		pe.allocate = e->is_allocating();
+		// The cloud's bounds count like an emitter's position (where the gas comes from: colliders, drawing).
+		const AABB world = xf.xform(local);
+		if (r_have_bounds) {
+			r_emitter_bounds.merge_with(world);
+		} else {
+			r_emitter_bounds = world;
+			r_have_bounds = true;
 		}
 	}
 }
@@ -727,10 +794,13 @@ void PhysXFlow3D::_step(double p_delta) {
 	LocalVector<FlowBackend::Emitter> emitters;
 	AABB emitter_bounds;
 	_gather_emitters(emitters, emitter_bounds);
-	draw_center = emitters.is_empty() ? get_global_position() : emitter_bounds.get_center();
+	bool have_bounds = !emitters.is_empty();
+	std::vector<FlowBackend::PointEmitter> points;
+	gather_point_emitters(this, points, emitter_bounds, have_bounds);
+	draw_center = have_bounds ? emitter_bounds.get_center() : get_global_position();
 	// Solids near where the gas comes from -- and where it has spread to,
 	// when it's read back.
-	AABB region = emitters.is_empty() ? AABB() : emitter_bounds.grow(collision_range);
+	AABB region = have_bounds ? emitter_bounds.grow(collision_range) : AABB();
 	AABB gas;
 	bool full = false;
 	{
@@ -791,6 +861,7 @@ void PhysXFlow3D::_step(double p_delta) {
 		q.readback = cpu_readback;
 		q.settings = settings;
 		q.emitters = emitters;
+		q.points.swap(points);
 	}
 	_post(callable_mp(this, &PhysXFlow3D::_rt_step));
 	sim_time += p_delta;
@@ -934,6 +1005,9 @@ void PhysXFlow3D::_notification(int p_what) {
 			// many there are.
 			if (is_inside_tree()) {
 				for (Node *n : get_tree()->get_nodes_in_group(PhysXFlowEmitter3D::GROUP)) {
+					n->update_configuration_warnings();
+				}
+				for (Node *n : get_tree()->get_nodes_in_group(PhysXFlowPointEmitter3D::GROUP)) {
 					n->update_configuration_warnings();
 				}
 			}

@@ -44,6 +44,7 @@
 // converted with UNITS_PER_METER at this boundary.
 
 #include <cstdint>
+#include <vector>
 
 class RenderingDevice;
 
@@ -76,6 +77,30 @@ struct Emitter {
 	bool collision = false;
 	float body_velocity[3] = { 0, 0, 0 }; // world m/s
 	// False: acts only where there's gas already, growing no grid (a wind zone).
+	bool allocate = true;
+};
+
+// A cloud of points (NvFlowEmitterPointParams): each point writes its values into the voxels around it (trilinear,
+// 8 voxels), moving along its velocity over the step's substeps. Owns copies of its arrays: one is gathered on the
+// main thread and simulated on the render thread. A per-point array shorter than `positions` (or empty) leaves the
+// rest of the points at the defaults below.
+struct PointEmitter {
+	// Godot Transform3D of the points' space: basis columns, then origin (meters).
+	float basis[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+	float origin[3] = { 0, 0, 0 };
+	std::vector<float> positions; // xyz per point, local meters
+	std::vector<float> velocities; // xyz per point, local m/s
+	std::vector<float> temperatures;
+	std::vector<float> fuels;
+	std::vector<float> smokes;
+	float velocity[3] = { 0, 0, 0 }; // local m/s
+	float temperature = 1.0f;
+	float fuel = 0.0f;
+	float burn = 0.0f;
+	float smoke = 1.0f;
+	float divergence = 0.0f;
+	float couple_rate = 200.0f;
+	uint32_t substeps = 1;
 	bool allocate = true;
 };
 
@@ -159,8 +184,8 @@ void grid_destroy(Grid *p_grid);
 // One simulation step. Emitter order must stay stable between steps (Flow
 // tracks each emitter's previous transform by index, for motion blur and
 // moving-collider velocity). False if skipped (the libraries are busy on
-// another thread).
-bool grid_step(Grid *p_grid, double p_time, float p_delta, const Settings &p_settings, const Emitter *p_emitters, int p_emitter_count);
+// another thread). p_points is taken (swapped into the grid, which keeps its arrays alive until the next step).
+bool grid_step(Grid *p_grid, double p_time, float p_delta, const Settings &p_settings, const Emitter *p_emitters, int p_emitter_count, std::vector<PointEmitter> &p_points);
 // The newest completed readback; false until the first one lands. The
 // pointers stay valid until the next grid_step.
 bool grid_get_readback(Grid *p_grid, const uint8_t **r_temperature, uint64_t *r_temperature_size, const uint8_t **r_smoke, uint64_t *r_smoke_size);

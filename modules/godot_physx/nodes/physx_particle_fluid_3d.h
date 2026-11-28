@@ -330,6 +330,10 @@ public:
 	double get_mpm_step_msec() const;
 
 	PackedVector3Array get_particle_positions() const;
+	// At most p_max particle positions (world space), every Nth particle so they spread over the whole fluid. On the
+	// MPM path it reads the render buffer the solver already reads back each step: no GPU wait, a frame or two behind
+	// (get_particle_positions() waits for the GPU). For feeds that run every step, like PhysXFlowPointEmitter3D.
+	void sample_particle_positions(int p_max, PackedVector3Array &r_out) const;
 
 	// 0..1 fraction of the world-space box currently filled with fluid.
 	float get_submersion(const AABB &p_world_aabb) const;

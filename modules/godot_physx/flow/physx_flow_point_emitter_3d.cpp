@@ -30,6 +30,7 @@
 
 #include "physx_flow_point_emitter_3d.h"
 
+#include "../nodes/physx_particle_fluid_3d.h"
 #include "physx_flow_3d.h"
 
 #include "core/object/class_db.h"
@@ -76,8 +77,45 @@ PhysXFlow3D *PhysXFlowPointEmitter3D::get_flow() const {
 	return flows.size() == 1 ? Object::cast_to<PhysXFlow3D>(flows[0]) : nullptr;
 }
 
+void PhysXFlowPointEmitter3D::set_source_path(const NodePath &p_path) {
+	source_path = p_path;
+	update_configuration_warnings();
+}
+
+PhysXParticleFluid3D *PhysXFlowPointEmitter3D::get_source() const {
+	if (!is_inside_tree() || source_path.is_empty()) {
+		return nullptr;
+	}
+	return Object::cast_to<PhysXParticleFluid3D>(get_node_or_null(source_path));
+}
+
+void PhysXFlowPointEmitter3D::update_from_source() {
+	if (source_path.is_empty()) {
+		return;
+	}
+	velocities.clear();
+	PhysXParticleFluid3D *fluid = get_source();
+	if (fluid == nullptr) {
+		positions.clear();
+		return;
+	}
+	// The fluid's positions are in world space; the points are in this node's.
+	fluid->sample_particle_positions(source_max_points, positions);
+	const Transform3D xf = get_global_transform();
+	if (xf != Transform3D()) {
+		const Transform3D inv = xf.affine_inverse();
+		Vector3 *w = positions.ptrw();
+		for (int i = 0; i < positions.size(); i++) {
+			w[i] = inv.xform(w[i]);
+		}
+	}
+}
+
 PackedStringArray PhysXFlowPointEmitter3D::get_configuration_warnings() const {
 	PackedStringArray warnings = Node3D::get_configuration_warnings();
+	if (is_inside_tree() && !source_path.is_empty() && get_source() == nullptr) {
+		warnings.push_back(RTR("\"Source\" doesn't point at a PhysXParticleFluid3D: this emitter has no points."));
+	}
 	if (is_inside_tree() && get_flow() == nullptr) {
 		const int flows = get_tree()->get_nodes_in_group(PhysXFlow3D::GROUP).size();
 		if (!flow_path.is_empty()) {
@@ -115,6 +153,11 @@ void PhysXFlowPointEmitter3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_flow_path", "path"), &PhysXFlowPointEmitter3D::set_flow_path);
 	ClassDB::bind_method(D_METHOD("get_flow_path"), &PhysXFlowPointEmitter3D::get_flow_path);
 	ClassDB::bind_method(D_METHOD("get_flow"), &PhysXFlowPointEmitter3D::get_flow);
+	ClassDB::bind_method(D_METHOD("set_source_path", "path"), &PhysXFlowPointEmitter3D::set_source_path);
+	ClassDB::bind_method(D_METHOD("get_source_path"), &PhysXFlowPointEmitter3D::get_source_path);
+	ClassDB::bind_method(D_METHOD("set_source_max_points", "count"), &PhysXFlowPointEmitter3D::set_source_max_points);
+	ClassDB::bind_method(D_METHOD("get_source_max_points"), &PhysXFlowPointEmitter3D::get_source_max_points);
+	ClassDB::bind_method(D_METHOD("get_source"), &PhysXFlowPointEmitter3D::get_source);
 	ClassDB::bind_method(D_METHOD("set_points", "positions", "velocities"), &PhysXFlowPointEmitter3D::set_points, DEFVAL(PackedVector3Array()));
 	ClassDB::bind_method(D_METHOD("get_points"), &PhysXFlowPointEmitter3D::get_points);
 	ClassDB::bind_method(D_METHOD("get_point_velocities"), &PhysXFlowPointEmitter3D::get_point_velocities);
@@ -129,6 +172,8 @@ void PhysXFlowPointEmitter3D::_bind_methods() {
 
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "flow", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "PhysXFlow3D"), "set_flow_path", "get_flow_path");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "enabled"), "set_enabled", "is_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "source", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "PhysXParticleFluid3D"), "set_source_path", "get_source_path");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "source_max_points", PROPERTY_HINT_RANGE, "1,20000,1,or_greater"), "set_source_max_points", "get_source_max_points");
 	ADD_GROUP("Defaults", "");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "velocity", PROPERTY_HINT_NONE, "suffix:m/s"), "set_velocity", "get_velocity");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "temperature", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater"), "set_temperature", "get_temperature");

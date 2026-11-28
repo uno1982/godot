@@ -33,12 +33,14 @@
 #include "scene/3d/node_3d.h"
 
 class PhysXFlow3D;
+class PhysXParticleFluid3D;
 
 // A cloud of points that each feed smoke / heat / fuel into a PhysXFlow3D (NVIDIA Flow's point emitter): the points
 // of a liquid stream, sparks, a trail. Give it positions with set_points() -- each step, for points that move -- and
 // optionally per-point velocities, temperatures, fuels and smokes; points without their own value use this node's.
-// Positions and velocities are in this node's space. Like PhysXFlowEmitter3D, it feeds the flow `flow` points at, or
-// the scene's only one.
+// Positions and velocities are in this node's space. Or set `source` to a PhysXParticleFluid3D: each step the node
+// then takes its points from that fluid's particles itself (at most source_max_points, spread over the fluid). Like
+// PhysXFlowEmitter3D, it feeds the flow `flow` points at, or the scene's only one.
 class PhysXFlowPointEmitter3D : public Node3D {
 	GDCLASS(PhysXFlowPointEmitter3D, Node3D);
 
@@ -57,6 +59,8 @@ private:
 	int substeps = 1;
 	bool allocate = true;
 	NodePath flow_path;
+	NodePath source_path;
+	int source_max_points = 3000;
 
 	PackedVector3Array positions;
 	PackedVector3Array velocities;
@@ -106,6 +110,16 @@ public:
 	NodePath get_flow_path() const { return flow_path; }
 	// The PhysXFlow3D this feeds: flow_path's, or with it empty, the scene's only one; null if neither applies.
 	PhysXFlow3D *get_flow() const;
+
+	void set_source_path(const NodePath &p_path);
+	NodePath get_source_path() const { return source_path; }
+	void set_source_max_points(int p_v) { source_max_points = MAX(p_v, 1); }
+	int get_source_max_points() const { return source_max_points; }
+	// The fluid source_path points at; null if it's empty or doesn't point at one.
+	PhysXParticleFluid3D *get_source() const;
+	// With a source set: replaces the points with its particles' current positions (in this node's space) and drops
+	// the per-point velocities. The flow calls it each step before reading the points.
+	void update_from_source();
 
 	PackedStringArray get_configuration_warnings() const override;
 };

@@ -50,6 +50,7 @@ def get_doc_classes():
         "PhysXBlastFractureTask",
         "PhysXFlow3D",
         "PhysXFlowEmitter3D",
+        "PhysXFlowPointEmitter3D",
         "PhysXFlowRenderEffect",
         "PhysXLensDirt3D",
         "PhysXLensFlare3D",

@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="PhysXFlowPointEmitter3D" inherits="Node3D" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A cloud of points that feed smoke, heat and fuel into a [PhysXFlow3D].
+	</brief_description>
+	<description>
+		Each point writes its values into the gas cells around it, the way [PhysXFlowEmitter3D] writes them into its sphere or box. Use it for sources that are many small things rather than one shape: the particles of a burning liquid stream (fire that follows an arcing flamethrower stream and stays where it lands), sparks, a trail. Give it the points with [method set_points] each physics step when they move; they stay until replaced, so a still cloud is set once.
+		Positions and velocities are in this node's space. Values without a per-point array ([method set_point_temperatures], [method set_point_fuels], [method set_point_smokes]) come from this node's properties, and so do points past the end of a shorter array.
+		Each point only touches the 8 cells nearest to it (see [member PhysXFlow3D.cell_size]), so points much farther apart than a cell leave gaps between them. Space them about a cell apart, or give them velocities and raise [member substeps]: a moving point writes along its path over the step.
+		Feeds the [PhysXFlow3D] its [member flow] path points at; with [member flow] empty it feeds the scene's only [PhysXFlow3D]. The points are copied to the GPU every step: a few thousand cost little.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="clear_points">
+			<return type="void" />
+			<description>
+				Removes all points and per-point values: the emitter feeds nothing until [method set_points] is called again.
+			</description>
+		</method>
+		<method name="get_flow" qualifiers="const">
+			<return type="PhysXFlow3D" />
+			<description>
+				The [PhysXFlow3D] this emitter feeds right now, or [code]null[/code].
+			</description>
+		</method>
+		<method name="get_point_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many points the emitter has.
+			</description>
+		</method>
+		<method name="get_point_fuels" qualifiers="const">
+			<return type="PackedFloat32Array" />
+			<description>
+				The per-point fuel set with [method set_point_fuels].
+			</description>
+		</method>
+		<method name="get_point_smokes" qualifiers="const">
+			<return type="PackedFloat32Array" />
+			<description>
+				The per-point smoke set with [method set_point_smokes].
+			</description>
+		</method>
+		<method name="get_point_temperatures" qualifiers="const">
+			<return type="PackedFloat32Array" />
+			<description>
+				The per-point temperatures set with [method set_point_temperatures].
+			</description>
+		</method>
+		<method name="get_point_velocities" qualifiers="const">
+			<return type="PackedVector3Array" />
+			<description>
+				The per-point velocities set with [method set_points].
+			</description>
+		</method>
+		<method name="get_points" qualifiers="const">
+			<return type="PackedVector3Array" />
+			<description>
+				The point positions set with [method set_points].
+			</description>
+		</method>
+		<method name="set_point_fuels">
+			<return type="void" />
+			<param index="0" name="fuels" type="PackedFloat32Array" />
+			<description>
+				Fuel per point, in the order of [method get_points]; points past its end use [member fuel].
+			</description>
+		</method>
+		<method name="set_point_smokes">
+			<return type="void" />
+			<param index="0" name="smokes" type="PackedFloat32Array" />
+			<description>
+				Smoke per point, in the order of [method get_points]; points past its end use [member smoke].
+			</description>
+		</method>
+		<method name="set_point_temperatures">
+			<return type="void" />
+			<param index="0" name="temperatures" type="PackedFloat32Array" />
+			<description>
+				Temperature per point, in the order of [method get_points]; points past its end use [member temperature].
+			</description>
+		</method>
+		<method name="set_points">
+			<return type="void" />
+			<param index="0" name="positions" type="PackedVector3Array" />
+			<param index="1" name="velocities" type="PackedVector3Array" default="PackedVector3Array()" />
+			<description>
+				Sets the points, in this node's space, and optionally their velocities in m/s (points past the end of [param velocities] use [member velocity]). A point's velocity both moves the gas around it and, with [member substeps] above 1, spreads its emission along its path over the step. The per-point values set with the other [code]set_point_*[/code] methods are kept: replace them too when the points change.
+				To feed a liquid stream from a [PhysXParticleFluid3D], pass its [method PhysXParticleFluid3D.get_particle_positions] (with this node at the world origin), every few particles if the stream is large.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="allocate" type="bool" setter="set_allocate" getter="is_allocating" default="true">
+			Whether the points grow the gas grid to cover themselves. Off, they act only where there's gas already.
+		</member>
+		<member name="burn" type="float" setter="set_burn" getter="get_burn" default="0.0">
+			Burn written at each point. Most fires set [member fuel] and [member temperature] instead and let the gas burn on its own.
+		</member>
+		<member name="couple_rate" type="float" setter="set_couple_rate" getter="get_couple_rate" default="200.0">
+			How fast the cells around each point take on its values, per second. The default (the Flow SDK's) sets them within a step: a point covers only a few cells, so it has to be strong to count. Lower it for points that should only nudge the gas.
+		</member>
+		<member name="divergence" type="float" setter="set_divergence" getter="get_divergence" default="0.0">
+			Expansion at each point: positive values push the gas outward.
+		</member>
+		<member name="enabled" type="bool" setter="set_enabled" getter="is_enabled" default="true">
+			Off, the emitter feeds nothing (its points are kept).
+		</member>
+		<member name="flow" type="NodePath" setter="set_flow_path" getter="get_flow_path" default="NodePath(&quot;&quot;)">
+			The [PhysXFlow3D] to feed. Empty: the scene's only one.
+		</member>
+		<member name="fuel" type="float" setter="set_fuel" getter="get_fuel" default="0.0">
+			Fuel at points without their own ([method set_point_fuels]). With [member temperature] above [member PhysXFlow3D.ignition_temperature], it burns.
+		</member>
+		<member name="smoke" type="float" setter="set_smoke" getter="get_smoke" default="1.0">
+			Smoke at points without their own ([method set_point_smokes]).
+		</member>
+		<member name="substeps" type="int" setter="set_substeps" getter="get_substeps" default="1">
+			How many times per step the points write into the gas, each time moved back along their velocity by part of the step. More substeps draw a moving point as a streak instead of a dot, for fast points far apart.
+		</member>
+		<member name="temperature" type="float" setter="set_temperature" getter="get_temperature" default="1.0">
+			Temperature at points without their own ([method set_point_temperatures]).
+		</member>
+		<member name="velocity" type="Vector3" setter="set_velocity" getter="get_velocity" default="Vector3(0, 0, 0)">
+			Velocity, in m/s in this node's space, of points without their own (see [method set_points]). With no velocities at all (this one zero and none per point), the points leave the gas's motion alone, so a burning stream's fire rises from it freely.
+		</member>
+	</members>
+</class>

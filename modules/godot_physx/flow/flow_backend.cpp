@@ -417,6 +417,7 @@ bool grid_step(Grid *p_grid, double p_time, float p_delta, const Settings &p_set
 			continue;
 		}
 		NvFlowEmitterPointParams pp = NvFlowEmitterPointParams_default;
+		pp.luid = pe.luid;
 		pp.localToWorld = to_flow_matrix(pe.basis, pe.origin, true);
 		const float no_origin[3] = { 0, 0, 0 };
 		pp.localToWorldVelocity = to_flow_matrix(pe.basis, no_origin, false);

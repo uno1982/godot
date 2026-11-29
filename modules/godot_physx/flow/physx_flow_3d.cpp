@@ -452,6 +452,7 @@ static void gather_point_emitters(PhysXFlow3D *p_flow, std::vector<FlowBackend::
 		pe.couple_rate = e->get_couple_rate();
 		pe.substeps = (uint32_t)e->get_substeps();
 		pe.allocate = e->is_allocating();
+		pe.luid = (uint64_t)e->get_instance_id();
 		// The cloud's bounds count like an emitter's position (where the gas comes from: colliders, drawing).
 		const AABB world = xf.xform(local);
 		if (r_have_bounds) {

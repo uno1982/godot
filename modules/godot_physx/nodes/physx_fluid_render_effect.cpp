@@ -56,10 +56,15 @@ HashMap<ObjectID, RID> PhysXFluidRenderEffect::proxies;
 Ref<QuadMesh> PhysXFluidRenderEffect::proxy_mesh;
 Ref<ShaderMaterial> PhysXFluidRenderEffect::proxy_material;
 Ref<Shader> PhysXFluidRenderEffect::proxy_shader;
+Ref<Shader> PhysXFluidRenderEffect::proxy_shader_layered;
 Ref<Texture2DRD> PhysXFluidRenderEffect::surf_a_texture;
 Ref<Texture2DRD> PhysXFluidRenderEffect::surf_b_texture;
+Ref<Texture2DArrayRD> PhysXFluidRenderEffect::surf_a_layers;
+Ref<Texture2DArrayRD> PhysXFluidRenderEffect::surf_b_layers;
+bool PhysXFluidRenderEffect::proxy_layered = false;
 RID PhysXFluidRenderEffect::published_a;
 RID PhysXFluidRenderEffect::published_b;
+uint32_t PhysXFluidRenderEffect::published_views = 1;
 bool PhysXFluidRenderEffect::textures_hooked = false;
 bool PhysXFluidRenderEffect::proxies_shown = false;
 uint64_t PhysXFluidRenderEffect::ready_since = UINT64_MAX;
@@ -520,8 +525,17 @@ const char *PROXY_SHADER = R"(
 shader_type spatial;
 render_mode blend_mix, depth_draw_never, depth_test_disabled, cull_disabled, skip_vertex_transform;
 
+@LAYERED@
+#ifdef LAYERED
+// Stereo: a layer per view (eye); VIEW_INDEX picks this one's.
+uniform sampler2DArray surf_a : filter_nearest, repeat_disable;
+uniform sampler2DArray surf_b : filter_nearest, repeat_disable;
+#define SURF(t) texture(t, vec3(SCREEN_UV, float(VIEW_INDEX)))
+#else
 uniform sampler2D surf_a : filter_nearest, repeat_disable;
 uniform sampler2D surf_b : filter_nearest, repeat_disable;
+#define SURF(t) texture(t, SCREEN_UV)
+#endif
 uniform sampler2D screen : hint_screen_texture, filter_linear, repeat_disable;
 uniform vec3 absorption = vec3(0.45, 0.12, 0.06);
 uniform vec4 body = vec4(0.0); // rgb: colour, a: opacity per meter of fluid
@@ -540,13 +554,13 @@ void vertex() {
 }
 
 void fragment() {
-	vec4 b = texture(surf_b, SCREEN_UV);
+	vec4 b = SURF(surf_b);
 	float cover = b.y;
 	float foam = b.z * foam_color.a;
 	if (cover <= 0.001 && foam <= 0.001) {
 		discard;
 	}
-	vec4 a = texture(surf_a, SCREEN_UV);
+	vec4 a = SURF(surf_a);
 	vec4 ray = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, 0.5, 1.0);
 	vec3 dir = ray.xyz / ray.w;
 	vec3 P = dir * (b.x / -dir.z);
@@ -622,9 +636,14 @@ void PhysXFluidRenderEffect::attach_world(World3D *p_world) {
 	}
 	if (proxy_material.is_null()) {
 		proxy_shader.instantiate();
-		proxy_shader->set_code(PROXY_SHADER);
+		proxy_shader->set_code(String(PROXY_SHADER).replace("@LAYERED@", ""));
+		proxy_shader_layered.instantiate();
+		proxy_shader_layered->set_code(String(PROXY_SHADER).replace("@LAYERED@", "#define LAYERED"));
 		surf_a_texture.instantiate();
 		surf_b_texture.instantiate();
+		surf_a_layers.instantiate();
+		surf_b_layers.instantiate();
+		proxy_layered = false;
 		proxy_material.instantiate();
 		proxy_material->set_shader(proxy_shader);
 		proxy_material->set_shader_parameter("surf_a", surf_a_texture);
@@ -670,6 +689,7 @@ void PhysXFluidRenderEffect::_update_proxy(Camera3D *p_camera) {
 		return;
 	}
 	RID a, b;
+	uint32_t published_layers = 1;
 	Snapshot look;
 	bool found = false;
 	bool anything = false; // a fluid with particles or foam to draw
@@ -677,6 +697,7 @@ void PhysXFluidRenderEffect::_update_proxy(Camera3D *p_camera) {
 		MutexLock lock(mutex);
 		a = published_a;
 		b = published_b;
+		published_layers = published_views;
 		// The look of the fluid nearest the camera.
 		const Vector3 eye = p_camera != nullptr ? p_camera->get_global_position() : Vector3();
 		real_t best = 1e30;
@@ -690,17 +711,36 @@ void PhysXFluidRenderEffect::_update_proxy(Camera3D *p_camera) {
 			}
 		}
 	}
-	if (a.is_valid() && surf_a_texture->get_texture_rd_rid() != a) {
-		surf_a_texture->set_texture_rd_rid(a);
+	// Mono or stereo targets: the matching build of the shader, reading the matching texture type.
+	const bool layered = published_layers > 1;
+	if (layered != proxy_layered) {
+		proxy_layered = layered;
+		textures_hooked = false;
+		proxy_material->set_shader(layered ? proxy_shader_layered : proxy_shader);
+		proxy_material->set_shader_parameter("surf_a", layered ? Ref<Texture>(surf_a_layers) : Ref<Texture>(surf_a_texture));
+		proxy_material->set_shader_parameter("surf_b", layered ? Ref<Texture>(surf_b_layers) : Ref<Texture>(surf_b_texture));
 	}
-	if (b.is_valid() && surf_b_texture->get_texture_rd_rid() != b) {
-		surf_b_texture->set_texture_rd_rid(b);
+	if (layered) {
+		if (a.is_valid() && surf_a_layers->get_texture_rd_rid() != a) {
+			surf_a_layers->set_texture_rd_rid(a);
+		}
+		if (b.is_valid() && surf_b_layers->get_texture_rd_rid() != b) {
+			surf_b_layers->set_texture_rd_rid(b);
+		}
+	} else {
+		if (a.is_valid() && surf_a_texture->get_texture_rd_rid() != a) {
+			surf_a_texture->set_texture_rd_rid(a);
+		}
+		if (b.is_valid() && surf_b_texture->get_texture_rd_rid() != b) {
+			surf_b_texture->set_texture_rd_rid(b);
+		}
 	}
 	// Shown once both textures point at the effect's own (the hookup lands on
 	// the render thread, a frame later) -- and they stay hooked up across a
 	// resize, the old textures outliving the switch -- while there's anything
 	// to draw (no stale surface after the fluids clear).
-	if (surf_a_texture->get_texture_rd_rid().is_valid() && surf_b_texture->get_texture_rd_rid().is_valid()) {
+	const bool hooked = layered ? (surf_a_layers->get_texture_rd_rid().is_valid() && surf_b_layers->get_texture_rd_rid().is_valid()) : (surf_a_texture->get_texture_rd_rid().is_valid() && surf_b_texture->get_texture_rd_rid().is_valid());
+	if (hooked) {
 		textures_hooked = true;
 	}
 	// ...and two frames on from that, by which time everything the material
@@ -746,8 +786,12 @@ void PhysXFluidRenderEffect::free_shared() {
 	proxy_mesh.unref();
 	proxy_material.unref();
 	proxy_shader.unref();
+	proxy_shader_layered.unref();
 	surf_a_texture.unref();
 	surf_b_texture.unref();
+	surf_a_layers.unref();
+	surf_b_layers.unref();
+	proxy_layered = false;
 	textures_hooked = false;
 	proxies_shown = false;
 	ready_since = UINT64_MAX;
@@ -785,7 +829,7 @@ PhysXFluidRenderEffect::~PhysXFluidRenderEffect() {
 		for (const KeyValue<int64_t, RID> &kv : write_pipelines) {
 			rd->free_rid(kv.value);
 		}
-		for (RID r : { write_shader, linear_sampler, point_sampler, params_buffer, points_buffer, foam_buffer }) {
+		for (RID r : { write_shader, linear_sampler, point_sampler, params_buffer[0], params_buffer[1], points_buffer, foam_buffer }) {
 			if (r.is_valid()) {
 				rd->free_rid(r);
 			}
@@ -836,7 +880,9 @@ bool PhysXFluidRenderEffect::_ensure(RenderingDevice *p_rd) {
 	linear_sampler = p_rd->sampler_create(linear);
 	RD::SamplerState point;
 	point_sampler = p_rd->sampler_create(point);
-	params_buffer = p_rd->uniform_buffer_create(PARAMS_FLOATS * 4);
+	for (RID &r : params_buffer) {
+		r = p_rd->uniform_buffer_create(PARAMS_FLOATS * 4);
+	}
 	failed = false;
 	return true;
 }
@@ -854,17 +900,25 @@ void PhysXFluidRenderEffect::_free_targets(RenderingDevice *p_rd, bool p_now) {
 			*r = RID();
 		}
 	}
+	// The layer slices are freed with the textures they view.
+	for (uint32_t v = 0; v < MAX_VIEWS; v++) {
+		surf_a_layer[v] = RID();
+		surf_b_layer[v] = RID();
+		liquid_depth_layer[v] = RID();
+	}
 	size = Size2i();
 	frame_size = Size2i();
+	views = 0;
 }
 
-void PhysXFluidRenderEffect::_ensure_targets(RenderingDevice *p_rd, const Size2i &p_size, const Size2i &p_frame) {
-	if (p_size == size && p_frame == frame_size && depth_u.is_valid()) {
+void PhysXFluidRenderEffect::_ensure_targets(RenderingDevice *p_rd, const Size2i &p_size, const Size2i &p_frame, uint32_t p_views) {
+	if (p_size == size && p_frame == frame_size && p_views == views && depth_u.is_valid()) {
 		return;
 	}
 	_free_targets(p_rd, false);
 	size = p_size;
 	frame_size = p_frame;
+	views = p_views;
 	RD::TextureFormat tf;
 	tf.width = p_size.x;
 	tf.height = p_size.y;
@@ -879,6 +933,11 @@ void PhysXFluidRenderEffect::_ensure_targets(RenderingDevice *p_rd, const Size2i
 	tf.format = RD::DATA_FORMAT_R32_SFLOAT;
 	smooth_a = p_rd->texture_create(tf, RD::TextureView());
 	smooth_b = p_rd->texture_create(tf, RD::TextureView());
+	// Under stereo a layer per view: the proxy, drawn once per eye, reads its own (VIEW_INDEX). Mono stays a plain 2D
+	// texture (Godot's array texture resource takes 2 layers or more).
+	const bool layered = p_views > 1;
+	tf.texture_type = layered ? RD::TEXTURE_TYPE_2D_ARRAY : RD::TEXTURE_TYPE_2D;
+	tf.array_layers = p_views;
 	tf.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 	tf.width = p_frame.x;
 	tf.height = p_frame.y;
@@ -886,13 +945,19 @@ void PhysXFluidRenderEffect::_ensure_targets(RenderingDevice *p_rd, const Size2i
 	surf_a = p_rd->texture_create(tf, RD::TextureView());
 	surf_b = p_rd->texture_create(tf, RD::TextureView());
 	// No surface anywhere until the composite has run.
-	p_rd->texture_clear(surf_a, Color(0, 0, 0, 0), 0, 1, 0, 1);
-	p_rd->texture_clear(surf_b, Color(0, 0, 0, 0), 0, 1, 0, 1);
+	p_rd->texture_clear(surf_a, Color(0, 0, 0, 0), 0, 1, 0, p_views);
+	p_rd->texture_clear(surf_b, Color(0, 0, 0, 0), 0, 1, 0, p_views);
 	tf.format = RD::DATA_FORMAT_R32_SFLOAT;
 	liquid_depth = p_rd->texture_create(tf, RD::TextureView());
+	for (uint32_t v = 0; v < p_views; v++) {
+		surf_a_layer[v] = layered ? p_rd->texture_create_shared_from_slice(RD::TextureView(), surf_a, v, 0) : surf_a;
+		surf_b_layer[v] = layered ? p_rd->texture_create_shared_from_slice(RD::TextureView(), surf_b, v, 0) : surf_b;
+		liquid_depth_layer[v] = layered ? p_rd->texture_create_shared_from_slice(RD::TextureView(), liquid_depth, v, 0) : liquid_depth;
+	}
 	MutexLock lock(mutex);
 	published_a = surf_a;
 	published_b = surf_b;
+	published_views = p_views;
 }
 
 void PhysXFluidRenderEffect::_dispatch(RenderingDevice *p_rd, int p_pass, const Vector<RD::Uniform> &p_uniforms, uint32_t p_x, uint32_t p_y, const void *p_push, uint32_t p_push_size) {
@@ -959,11 +1024,14 @@ void PhysXFluidRenderEffect::_render(int p_callback_type, const RenderData *p_re
 		return;
 	}
 	const Size2i frame = buffers->get_internal_size();
-	const RID color = buffers->get_internal_texture();
-	const RID depth = buffers->get_depth_texture();
-	if (frame.x <= 0 || frame.y <= 0 || !color.is_valid() || !depth.is_valid()) {
+	if (frame.x <= 0 || frame.y <= 0 || !buffers->get_internal_texture().is_valid() || !buffers->get_depth_texture().is_valid()) {
 		return;
 	}
+	// An XR camera renders its eyes as the layers of one frame: each eye gets the passes on its own depth slice, with
+	// its own projection (which carries the eye's offset from the shared camera transform), into its own layer of the
+	// surface textures.
+	const uint32_t view_count = MIN(MAX(buffers->get_view_count(), 1u), MAX_VIEWS);
+	const bool stereo = view_count > 1;
 	// Nearest fluid's look.
 	const Transform3D cam = scene->get_cam_transform();
 	{
@@ -980,7 +1048,7 @@ void PhysXFluidRenderEffect::_render(int p_callback_type, const RenderData *p_re
 
 	const int div = look.resolution_divisor;
 	const Size2i low((frame.x + div - 1) / div, (frame.y + div - 1) / div);
-	_ensure_targets(rd, low, frame);
+	_ensure_targets(rd, low, frame, view_count);
 
 	const uint32_t count = points.size() / 4;
 	const uint32_t foam_count = foam.size() / 4;
@@ -999,60 +1067,66 @@ void PhysXFluidRenderEffect::_render(int p_callback_type, const RenderData *p_re
 	upload(points_buffer, points_capacity, points, count);
 	upload(foam_buffer, foam_capacity, foam, foam_count);
 
-	const Projection proj = scene->get_cam_projection();
 	const Projection view = Projection(cam.affine_inverse());
-	float f[PARAMS_FLOATS] = {};
-	put_matrix(f + 0, view);
-	put_matrix(f + 16, proj);
-	put_matrix(f + 32, proj.inverse());
-	f[48] = look.absorption.r;
-	f[49] = look.absorption.g;
-	f[50] = look.absorption.b;
-	f[51] = look.depth_threshold;
-	f[63] = look.fade_thickness;
-	f[64] = look.refraction;
-	f[65] = look.smoothing;
-	f[66] = 24.0f; // max splat / filter radius, px
-	f[67] = 1000.0f; // thickness: millimeters in the uint buffer
-	const int32_t ints[8] = { low.x, low.y, (int32_t)count, 0, frame.x, frame.y, div, 0 };
-	memcpy(f + 68, ints, sizeof(ints));
-	f[76] = look.surface.r;
-	f[77] = look.surface.g;
-	f[78] = look.surface.b;
-	f[79] = look.surface.a;
-	f[82] = look.thickness_scale;
-	f[84] = look.emission.r;
-	f[85] = look.emission.g;
-	f[86] = look.emission.b;
-	f[88] = look.foam_color.r;
-	f[89] = look.foam_color.g;
-	f[90] = look.foam_color.b;
-	f[91] = look.foam_color.a;
-	const int32_t foam_ints[4] = { (int32_t)foam_count, 0, 0, 0 };
-	memcpy(f + 92, foam_ints, sizeof(foam_ints));
-	rd->buffer_update(params_buffer, 0, sizeof(f), f);
-
 	const uint32_t gx = (low.x + 7) / 8;
 	const uint32_t gy = (low.y + 7) / 8;
 	const uint32_t fx = (frame.x + 7) / 8;
 	const uint32_t fy = (frame.y + 7) / 8;
-	const RD::Uniform params(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, params_buffer);
-	_dispatch(rd, PASS_CLEAR, { params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, depth_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, thick_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, foam_depth_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, foam_u) }, gx, gy, nullptr, 0);
-	if (foam_count > 0) {
-		_dispatch(rd, PASS_FOAM, { params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, foam_depth_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, foam_u), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, foam_buffer), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 4, Vector<RID>({ point_sampler, depth })) }, (foam_count + 63) / 64, 1, nullptr, 0);
+	for (uint32_t v = 0; v < view_count; v++) {
+		const RID depth = stereo ? buffers->get_depth_texture(v) : buffers->get_depth_texture();
+		if (!depth.is_valid()) {
+			continue;
+		}
+		const Projection proj = stereo ? scene->get_view_projection(v) : scene->get_cam_projection();
+		float f[PARAMS_FLOATS] = {};
+		put_matrix(f + 0, view);
+		put_matrix(f + 16, proj);
+		put_matrix(f + 32, proj.inverse());
+		f[48] = look.absorption.r;
+		f[49] = look.absorption.g;
+		f[50] = look.absorption.b;
+		f[51] = look.depth_threshold;
+		f[63] = look.fade_thickness;
+		f[64] = look.refraction;
+		f[65] = look.smoothing;
+		f[66] = 24.0f; // max splat / filter radius, px
+		f[67] = 1000.0f; // thickness: millimeters in the uint buffer
+		const int32_t ints[8] = { low.x, low.y, (int32_t)count, 0, frame.x, frame.y, div, 0 };
+		memcpy(f + 68, ints, sizeof(ints));
+		f[76] = look.surface.r;
+		f[77] = look.surface.g;
+		f[78] = look.surface.b;
+		f[79] = look.surface.a;
+		f[82] = look.thickness_scale;
+		f[84] = look.emission.r;
+		f[85] = look.emission.g;
+		f[86] = look.emission.b;
+		f[88] = look.foam_color.r;
+		f[89] = look.foam_color.g;
+		f[90] = look.foam_color.b;
+		f[91] = look.foam_color.a;
+		const int32_t foam_ints[4] = { (int32_t)foam_count, 0, 0, 0 };
+		memcpy(f + 92, foam_ints, sizeof(foam_ints));
+		rd->buffer_update(params_buffer[v], 0, sizeof(f), f);
+
+		const RD::Uniform params(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, params_buffer[v]);
+		_dispatch(rd, PASS_CLEAR, { params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, depth_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, thick_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, foam_depth_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, foam_u) }, gx, gy, nullptr, 0);
+		if (foam_count > 0) {
+			_dispatch(rd, PASS_FOAM, { params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, foam_depth_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, foam_u), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, foam_buffer), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 4, Vector<RID>({ point_sampler, depth })) }, (foam_count + 63) / 64, 1, nullptr, 0);
+		}
+		if (count > 0) {
+			_dispatch(rd, PASS_SPLAT, { params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, depth_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, thick_u), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, points_buffer), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 4, Vector<RID>({ point_sampler, depth })) }, (count + 63) / 64, 1, nullptr, 0);
+		}
+		_dispatch(rd, PASS_RESOLVE, { params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, depth_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, smooth_b) }, gx, gy, nullptr, 0);
+		const int32_t no_dir[4] = { 0, 0, 0, 0 };
+		for (int i = 0; i < 3; i++) { // b -> a -> b -> a
+			const RID from = (i % 2 == 0) ? smooth_b : smooth_a;
+			const RID to = (i % 2 == 0) ? smooth_a : smooth_b;
+			_dispatch(rd, PASS_FILTER, { params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, from), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, to) }, gx, gy, no_dir, sizeof(no_dir));
+		}
+		_dispatch(rd, PASS_COMPOSITE, { params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, smooth_a), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, thick_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, surf_a_layer[v]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, surf_b_layer[v]), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 5, Vector<RID>({ point_sampler, depth })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 6, foam_depth_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 7, foam_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 8, liquid_depth_layer[v]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 9, depth_u) }, fx, fy, nullptr, 0);
+		_write(rd, buffers, v, stereo);
 	}
-	if (count > 0) {
-		_dispatch(rd, PASS_SPLAT, { params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, depth_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, thick_u), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, points_buffer), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 4, Vector<RID>({ point_sampler, depth })) }, (count + 63) / 64, 1, nullptr, 0);
-	}
-	_dispatch(rd, PASS_RESOLVE, { params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, depth_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, smooth_b) }, gx, gy, nullptr, 0);
-	const int32_t no_dir[4] = { 0, 0, 0, 0 };
-	for (int i = 0; i < 3; i++) { // b -> a -> b -> a
-		const RID from = (i % 2 == 0) ? smooth_b : smooth_a;
-		const RID to = (i % 2 == 0) ? smooth_a : smooth_b;
-		_dispatch(rd, PASS_FILTER, { params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, from), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, to) }, gx, gy, no_dir, sizeof(no_dir));
-	}
-	_dispatch(rd, PASS_COMPOSITE, { params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, smooth_a), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, thick_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, surf_a), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, surf_b), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 5, Vector<RID>({ point_sampler, depth })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 6, foam_depth_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 7, foam_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 8, liquid_depth), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 9, depth_u) }, fx, fy, nullptr, 0);
-	_write(rd, buffers, depth);
 	// Retired targets the proxy can no longer be reading.
 	for (uint32_t i = 0; i < retired.size();) {
 		if (rd->get_frames_drawn() > retired[i].frame + 4) {
@@ -1064,14 +1138,20 @@ void PhysXFluidRenderEffect::_render(int p_callback_type, const RenderData *p_re
 	}
 }
 
-void PhysXFluidRenderEffect::_write(RenderingDevice *p_rd, RenderSceneBuffersRD *p_buffers, const RID &p_depth) {
+void PhysXFluidRenderEffect::_write(RenderingDevice *p_rd, RenderSceneBuffersRD *p_buffers, uint32_t p_view, bool p_stereo) {
 	// The depth target the transparent pass tests against: with MSAA the
 	// multisampled one (the resolved copy we read gets overwritten from it
 	// later). Depth only -- no colour attachment, so nothing but depth can be
 	// written (a colour write mask alone didn't hold: the pass painted black
 	// where the liquid was solid).
 	const bool msaa = p_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
-	const RID depth_target = msaa ? p_buffers->get_depth_msaa() : p_depth;
+	// Under stereo, one eye's slice: a framebuffer of the whole layered target would be multiview.
+	RID depth_target;
+	if (p_stereo) {
+		depth_target = msaa ? p_buffers->get_depth_msaa(p_view) : p_buffers->get_depth_texture(p_view);
+	} else {
+		depth_target = msaa ? p_buffers->get_depth_msaa() : p_buffers->get_depth_texture();
+	}
 	ERR_FAIL_COND(!depth_target.is_valid());
 	const RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache(depth_target);
 	ERR_FAIL_COND(!framebuffer.is_valid());
@@ -1089,8 +1169,8 @@ void PhysXFluidRenderEffect::_write(RenderingDevice *p_rd, RenderSceneBuffersRD 
 		pipeline = &write_pipelines.insert(format, created)->value;
 	}
 	Vector<RD::Uniform> uniforms;
-	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ point_sampler, surf_b })));
-	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ point_sampler, liquid_depth })));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ point_sampler, surf_b_layer[p_view] })));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ point_sampler, liquid_depth_layer[p_view] })));
 	const RID set = p_rd->uniform_set_create(uniforms, write_shader, 0);
 	ERR_FAIL_COND(!set.is_valid());
 	const RD::DrawListID list = p_rd->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL);

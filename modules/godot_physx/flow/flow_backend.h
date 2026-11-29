@@ -102,6 +102,9 @@ struct PointEmitter {
 	float couple_rate = 200.0f;
 	uint32_t substeps = 1;
 	bool allocate = true;
+	// Unique and stable per emitter (the node's instance ID): the SDK keys each cloud's upload buffer and block
+	// allocation by it, so clouds sharing one overwrite each other.
+	uint64_t luid = 0;
 };
 
 struct Settings {

@@ -41,6 +41,7 @@ class Camera3D;
 class QuadMesh;
 class Shader;
 class ShaderMaterial;
+class Texture2DArrayRD;
 class Texture2DRD;
 class World3D;
 class RenderData;
@@ -106,28 +107,37 @@ private:
 	static HashMap<ObjectID, RID> proxies;
 	static Ref<QuadMesh> proxy_mesh;
 	static Ref<ShaderMaterial> proxy_material;
-	static Ref<Shader> proxy_shader;
+	// Mono: 2D textures; stereo: 2D arrays with a layer per eye (VIEW_INDEX), read by the LAYERED build of the shader.
+	static Ref<Shader> proxy_shader, proxy_shader_layered;
 	static Ref<Texture2DRD> surf_a_texture, surf_b_texture;
+	static Ref<Texture2DArrayRD> surf_a_layers, surf_b_layers;
+	static bool proxy_layered;
 	static RID published_a, published_b;
+	static uint32_t published_views;
 	static bool textures_hooked, proxies_shown;
 	static uint64_t ready_since; // Engine::get_frames_drawn() when it could first show
 	static void _update_proxy(Camera3D *p_camera);
 
 	// GPU state (render thread only).
 	static constexpr uint32_t PARAMS_FLOATS = 96; // the shaders' Params block, std140
+	static constexpr uint32_t MAX_VIEWS = 2; // an XR camera's eyes
 	bool failed = false;
 	RID shaders[6];
 	RID pipelines[6];
 	RID linear_sampler, point_sampler;
-	RID params_buffer;
+	RID params_buffer[MAX_VIEWS]; // each view's own: matrices differ per eye
 	RID points_buffer;
 	uint32_t points_capacity = 0;
 	RID foam_buffer;
 	uint32_t foam_capacity = 0;
 	Size2i size; // the surface buffers
 	Size2i frame_size; // the full-resolution targets
+	uint32_t views = 0; // layers of the full-resolution targets
 	RID depth_u, thick_u, foam_depth_u, foam_u, smooth_a, smooth_b;
-	RID surf_a, surf_b, liquid_depth; // the composite: the surface for the proxy, and the depth buffer's new value
+	// The composite: the surface for the proxy, and the depth buffer's new value. Under stereo 2D arrays, a layer per
+	// view, each written and read through its own slice; mono plain 2D textures (the slice is the texture).
+	RID surf_a, surf_b, liquid_depth;
+	RID surf_a_layer[MAX_VIEWS], surf_b_layer[MAX_VIEWS], liquid_depth_layer[MAX_VIEWS];
 	struct Retired {
 		RID rid;
 		uint64_t frame = 0;
@@ -137,10 +147,10 @@ private:
 	HashMap<int64_t, RID> write_pipelines; // per framebuffer format
 
 	bool _ensure(RenderingDevice *p_rd);
-	void _ensure_targets(RenderingDevice *p_rd, const Size2i &p_size, const Size2i &p_frame);
+	void _ensure_targets(RenderingDevice *p_rd, const Size2i &p_size, const Size2i &p_frame, uint32_t p_views);
 	void _free_targets(RenderingDevice *p_rd, bool p_now);
 	void _dispatch(RenderingDevice *p_rd, int p_pass, const Vector<RD::Uniform> &p_uniforms, uint32_t p_x, uint32_t p_y, const void *p_push, uint32_t p_push_size);
-	void _write(RenderingDevice *p_rd, RenderSceneBuffersRD *p_buffers, const RID &p_depth);
+	void _write(RenderingDevice *p_rd, RenderSceneBuffersRD *p_buffers, uint32_t p_view, bool p_stereo);
 	void _render(int p_callback_type, const RenderData *p_render_data);
 
 protected:

@@ -30,6 +30,7 @@
 
 #include "physx_light_shafts_3d.h"
 
+#include "../sky/physx_sky_atmosphere_3d.h"
 #include "physx_light_shafts_effect.h"
 
 #include "core/object/class_db.h"
@@ -74,13 +75,18 @@ void PhysXLightShafts3D::_publish() {
 		return;
 	}
 	PhysXLightShaftsEffect::Snapshot s;
-	s.light_direction = -sun->get_global_transform_interpolated().basis.get_column(2);
+	// Interpolated only when it is: for a light, get_global_transform_interpolated() is cached at the frame's start, so a
+	// light moved this frame by a script (or a PhysXSkyAtmosphere3D's clock) would be aimed at a frame behind.
+	const Transform3D light_xform = sun->is_physics_interpolated_and_enabled() ? sun->get_global_transform_interpolated() : sun->get_global_transform();
+	s.light_direction = -light_xform.basis.get_column(2);
 	const bool bloom = mode != SHAFTS_OCCLUSION;
 	const bool occlusion = mode != SHAFTS_BLOOM;
 	s.bloom_color = bloom ? shaft_bloom_tint * shaft_bloom_scale : Color(0, 0, 0);
-	// Relative to the light: the sun's disk in the sky is about as bright as its energy.
-	s.bloom_threshold = shaft_bloom_threshold * sun->get_param(Light3D::PARAM_ENERGY);
+	// Relative to the light: the sun's disk in the sky is about as bright as its energy -- its clear-sky energy when a
+	// PhysXSkyAtmosphere3D dims it under a cloud (the sky stays as bright; a sun behind the cloud then stops streaming).
+	s.bloom_threshold = shaft_bloom_threshold * PhysXSkyAtmosphere3D::get_clear_sky_energy(sun);
 	s.bloom_max_brightness = shaft_bloom_max_brightness;
+	s.priority = PhysXSkyAtmosphere3D::get_clear_sky_energy(sun); // a sun's set wins over a moon's while both are up
 	s.occlusion_strength = occlusion ? shaft_occlusion_strength : 0.0f;
 	s.occlusion_depth_range = shaft_occlusion_depth_range;
 	s.ray_length = ray_length;

@@ -30,10 +30,12 @@
 
 #include "physx_lens_dirt_3d.h"
 
+#include "../sky/physx_sky_atmosphere_3d.h"
 #include "physx_lens_dirt_effect.h"
 
 #include "core/object/class_db.h"
 #include "scene/3d/camera_3d.h"
+#include "scene/3d/light_3d.h"
 #include "scene/main/viewport.h"
 #include "scene/resources/3d/world_3d.h"
 
@@ -67,6 +69,10 @@ void PhysXLensDirt3D::_publish() {
 	s.dirt_texture = dirt_texture->get_rid();
 	s.color = tint * intensity;
 	s.threshold = threshold;
+	// A child of a light: the brighter its light, the more it's preferred over another set (a sun's and a moon's at
+	// twilight). One not on a light is always preferred.
+	const Light3D *light = Object::cast_to<Light3D>(get_parent());
+	s.priority = light != nullptr ? PhysXSkyAtmosphere3D::get_clear_sky_energy(light) : 1e9f;
 	PhysXLensDirtEffect::set_dirt(get_instance_id(), s);
 }
 

@@ -373,6 +373,11 @@ void PhysXLensDirtEffect::_render(int p_callback_type, const RenderData *p_rende
 			return;
 		}
 		s = dirts.begin()->value;
+		for (const KeyValue<ObjectID, Snapshot> &e : dirts) {
+			if (e.value.priority > s.priority) {
+				s = e.value;
+			}
+		}
 	}
 	if (p_render_data == nullptr || !s.dirt_texture.is_valid()) {
 		return;

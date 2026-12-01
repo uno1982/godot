@@ -57,6 +57,7 @@ def get_doc_classes():
         "PhysXLensFlareSettings",
         "PhysXLightShafts3D",
         "PhysXMirror3D",
+        "PhysXSkyAtmosphere3D",
         "PXTGI3D",
         "PXTGIEmissionMeter",
         "PhysXShaderOptimizer",

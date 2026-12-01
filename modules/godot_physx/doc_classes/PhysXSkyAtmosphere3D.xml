@@ -1,0 +1,273 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="PhysXSkyAtmosphere3D" inherits="Node3D" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A physically based sky with a day and night cycle, a moon, stars and a cheap cloud layer.
+	</brief_description>
+	<description>
+		Draws the sky from the light scattered in an Earth-like atmosphere, the method of Hillaire 2020 (the one Unreal's SkyAtmosphere uses): small lookup tables are computed on the GPU (the atmosphere's transmittance and multiple scattering when its properties change, the whole sky around the viewer when the sun moves), and a sky shader samples them. Blue noon skies, white haze at the horizon, orange and red sunsets, twilight and a dark night all follow from where the sun is.
+		The sky goes into the scene's [WorldEnvironment] (the only one, or the one [member environment] points at), so Godot's ambient light and reflections come from it too. It is put there on the rendering side only: the [Environment] resource saved with the scene keeps its own [Sky]. Leave the environment's background mode on Sky for the sky to be drawn.
+		[member sun] is the [DirectionalLight3D] the sky follows. With [member drive_sun_color], the light's color and energy come from the air it shines through (white at noon, orange then red at sunset), and the light is hidden while the sun is below the horizon, so its shadows cost nothing at night. With [member drive_sun_direction], the node also places the sun (and the optional [member moon] light) from [member time_of_day], [member day_of_year] and [member latitude]; [member day_length] runs the clock.
+		Heights are measured from this node: its height is the ground (sea level) of the planet. Distances are in kilometers and scattering coefficients per kilometer; the defaults are Earth's.
+		Cost on an RTX 5070 at 1080p, with the sun moving every frame (the sky view table and Godot's radiance map redone each frame): about 0.12 ms over no sky, a little less than [PhysicalSkyMaterial]; the cloud layer adds about 0.05 ms. Needs a RenderingDevice renderer (Forward+ or Mobile).
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_sky" qualifiers="const">
+			<return type="Sky" />
+			<description>
+				The [Sky] this node draws (its material is the atmosphere's sky shader). It is already in the environment; use it to change [member Sky.radiance_size] or [member Sky.process_mode].
+			</description>
+		</method>
+		<method name="get_sun_direction" qualifiers="const">
+			<return type="Vector3" />
+			<description>
+				The direction toward the sun: from the time of day with [member drive_sun_direction], else the [member sun] light's (it shines along its -Z, so this is its +Z).
+			</description>
+		</method>
+		<method name="get_sun_transmittance" qualifiers="const">
+			<return type="Color" />
+			<param index="0" name="to_sun" type="Vector3" />
+			<param index="1" name="altitude_km" type="float" default="0.0" />
+			<description>
+				The fraction of sunlight, per channel, that reaches a point [param altitude_km] above the ground from the direction [param to_sun] through this atmosphere; black when the planet is in the way. Worked out on the CPU (it's what [member drive_sun_color] uses).
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="atmosphere_height" type="float" setter="set_atmosphere_height" getter="get_atmosphere_height" default="60.0">
+			Height of the top of the atmosphere above the ground, in kilometers.
+		</member>
+		<member name="cirrus_altitude" type="float" setter="set_cirrus_altitude" getter="get_cirrus_altitude" default="9.0">
+			Height of the cirrus layer above the ground, in kilometers.
+		</member>
+		<member name="cirrus_coverage" type="float" setter="set_cirrus_coverage" getter="get_cirrus_coverage" default="0.0">
+			Cirrus: thin, wispy ice cloud high above everything else, a cheap layer in the sky shader (too thin and fine for the volumetric clouds), drawn in patches (shaped by [member cirrus_type]) and lit by the sun (pink at sunset) and at night by the [member moon]. 0: none; around 0.3 a few patches, 0.6 a sky full of them. Works with or without the other clouds, and shows in reflections and the ambient light. About 0.08 ms on an RTX 5070 at 1080p.
+		</member>
+		<member name="cirrus_halo" type="float" setter="set_cirrus_halo" getter="get_cirrus_halo" default="1.0">
+			Strength of the 22 degree halo that [constant CIRRUS_TYPE_CIRROSTRATUS] draws around the sun and the [member moon]. 0: none. Only where the veil is, so it also follows [member cirrus_coverage] and [member cirrus_opacity]. Not the lens flare's halo, which is a lens effect centered on the screen.
+		</member>
+		<member name="cirrus_opacity" type="float" setter="set_cirrus_opacity" getter="get_cirrus_opacity" default="1.0">
+			How much the cirrus hides the sky behind it: lower is fainter and more see-through, without changing how much of the sky it covers ([member cirrus_coverage]).
+		</member>
+		<member name="cirrus_scale" type="float" setter="set_cirrus_scale" getter="get_cirrus_scale" default="1.0">
+			Size of the cirrus' features (streaks, puffs, patches): above 1 larger, below 1 finer.
+		</member>
+		<member name="cirrus_type" type="int" setter="set_cirrus_type" getter="get_cirrus_type" enum="PhysXSkyAtmosphere3D.CirrusType" default="0">
+			The look of the high cheap layer drawn by [member cirrus_coverage]: streaks, small puffs or a thin veil. Each costs under 0.1 ms on an RTX 5070 at 1080p; the veil is the cheapest.
+		</member>
+		<member name="cloud_altitude" type="float" setter="set_cloud_altitude" getter="get_cloud_altitude" default="2.0">
+			Height of the cloud layer above the ground, in kilometers.
+		</member>
+		<member name="cloud_anvil" type="float" setter="set_cloud_anvil" getter="get_cloud_anvil" default="0.0">
+			How much the tops of the [member volumetric_clouds] spread out where the rest narrows: the anvil of a cumulonimbus.
+		</member>
+		<member name="cloud_bottom_density" type="float" setter="set_cloud_bottom_density" getter="get_cloud_bottom_density" default="0.0">
+			How much denser the [member volumetric_clouds] are toward their bottom: dark bases (stratus, storm clouds). 0: even.
+		</member>
+		<member name="cloud_bottom_softness" type="float" setter="set_cloud_bottom_softness" getter="get_cloud_bottom_softness" default="0.08">
+			How gradually the [member volumetric_clouds] rise from the bottom of the layer, as a fraction of its thickness: small values give flat, sharp bases (cumulus), larger ones soft bottoms.
+		</member>
+		<member name="cloud_color" type="Color" setter="set_cloud_color" getter="get_cloud_color" default="Color(1, 1, 1, 1)">
+			Tint of the clouds, multiplied with their lighting: the cheap layer, the volumetric clouds and the cirrus.
+		</member>
+		<member name="cloud_coverage" type="float" setter="set_cloud_coverage" getter="get_cloud_coverage" default="0.45">
+			How much of the sky the clouds cover: 0 clear, 1 overcast.
+		</member>
+		<member name="cloud_density" type="float" setter="set_cloud_density" getter="get_cloud_density" default="1.0">
+			How dense the [member volumetric_clouds] are: higher values give darker undersides and sharper edges.
+		</member>
+		<member name="cloud_erosion" type="float" setter="set_cloud_erosion" getter="get_cloud_erosion" default="0.35">
+			How much fine detail eats into the [member volumetric_clouds]' edges: wisps at the bottom, billows at the top. Low values give smooth sheets.
+		</member>
+		<member name="cloud_fade_distance" type="float" setter="set_cloud_fade_distance" getter="get_cloud_fade_distance" default="40.0">
+			Distance, in kilometers, over which the clouds fade into the haze toward the horizon.
+		</member>
+		<member name="cloud_opacity" type="float" setter="set_cloud_opacity" getter="get_cloud_opacity" default="1.0">
+			How opaque the thickest clouds are.
+		</member>
+		<member name="cloud_scale" type="float" setter="set_cloud_scale" getter="get_cloud_scale" default="6.0">
+			Size of the cloud pattern, in kilometers: larger values give bigger, broader clouds.
+		</member>
+		<member name="cloud_shadow_strength" type="float" setter="set_cloud_shadow_strength" getter="get_cloud_shadow_strength" default="1.0">
+			How much a thick cloud blocks the sun (or moon) for [member cloud_shadows]: 1 takes all its direct light away (its shadows fade, the sky's light remains), lower values leave some.
+		</member>
+		<member name="cloud_shadows" type="bool" setter="set_cloud_shadows" getter="is_cloud_shadows" default="false">
+			The [member volumetric_clouds] shadow the scene. Each frame a shadow map of the clouds' depth toward the sun (the [member moon] by night) is made for a 20 km square around where the camera's way to that light meets the clouds. The cloud over the camera dims the [member sun] (or [member moon]) light itself (read back from the map a frame or two late), so under a cloud the direct light and its shadows fade and the sky's light remains, for every material, PXTGI included; the light is dimmed, never hidden. Ground more shadowed than where the camera is (a cloud's shadow on distant terrain) is darkened by a pass after the transparent pass. A cloud's shadow is kilometers wide with an edge soft over tens of meters, so a small area goes in and out of shadow as a whole. Needs [member volumetric_clouds] (and [member drive_sun_color] for the light dimming); fades out as the sun sets, and comes back with the moon once it lights the clouds. Under 0.1 ms on an RTX 5070 at 1080p. [PhysXLightShafts3D] measures the sky against the light's clear-sky energy, so a sun behind a cloud stops streaming.
+		</member>
+		<member name="cloud_shape_scale" type="float" setter="set_cloud_shape_scale" getter="get_cloud_shape_scale" default="1.0">
+			Size of the [member volumetric_clouds]' shapes against the layer's thickness: below 1 smaller puffs (altocumulus), above 1 broader masses.
+		</member>
+		<member name="cloud_stretch" type="float" setter="set_cloud_stretch" getter="get_cloud_stretch" default="1.0">
+			Stretches the [member volumetric_clouds]' shapes along X, for rolls and sheets drawn out by the wind. 1: none.
+		</member>
+		<member name="cloud_thickness" type="float" setter="set_cloud_thickness" getter="get_cloud_thickness" default="2.5">
+			Depth of the [member volumetric_clouds] layer above [member cloud_altitude], in kilometers: how tall the clouds can grow.
+		</member>
+		<member name="cloud_top_roundness" type="float" setter="set_cloud_top_roundness" getter="get_cloud_top_roundness" default="0.55">
+			Where, as a fraction of the layer's thickness, the [member volumetric_clouds] start narrowing toward their tops: lower values give rounder, more pointed tops.
+		</member>
+		<member name="cloud_type" type="int" setter="set_cloud_type" getter="get_cloud_type" enum="PhysXSkyAtmosphere3D.CloudType" default="0">
+			A kind of cloud for the [member volumetric_clouds]: picking one sets [member cloud_altitude], [member cloud_thickness], [member cloud_coverage], [member cloud_density], [member cloud_scale] and the shape properties to match. They stay editable afterwards; [constant CLOUD_TYPE_CUSTOM] changes nothing. For high cirrus, use [member cirrus_coverage] (on its own or above any of these).
+		</member>
+		<member name="clouds_enabled" type="bool" setter="set_clouds_enabled" getter="is_clouds_enabled" default="false">
+			Draws a cheap cloud layer in the sky shader: a single layer of noise at [member cloud_altitude], lit by the sun through the atmosphere (orange at sunset) with a self-shadow and a bright rim toward the sun, by the [member moon] at night, and by the sky above. It is also in the radiance map, so it shows in reflections and shades the ambient light. The clouds are part of the sky: they don't cast shadows or pass in front of scene geometry.
+		</member>
+		<member name="day_length" type="float" setter="set_day_length" getter="get_day_length" default="0.0">
+			With [member drive_sun_direction], how many real minutes a full day takes while the game runs; [member time_of_day] advances by itself. 0 keeps the clock still. The clock doesn't run in the editor.
+		</member>
+		<member name="day_of_year" type="int" setter="set_day_of_year" getter="get_day_of_year" default="172">
+			Day of the year (1 to 365) for [member drive_sun_direction]: it sets how high the sun climbs. 172 is the June solstice, 355 the December one.
+		</member>
+		<member name="drive_sun_color" type="bool" setter="set_drive_sun_color" getter="is_driving_sun_color" default="true">
+			Sets the [member sun] light's color and energy from the atmosphere it shines through, and the [member moon] light's likewise. The light's own energy and color are its full strength and tint (or [member sun_energy] if set); changing them on the light while it's driven sets new ones. A light fades out over the last few degrees above the horizon and is hidden once it gives nothing (below it), so its shadows cost nothing. The lights are put back as you left them before the scene is saved, when this node leaves the tree, and when driving is turned off: the scene file keeps your settings, not the sky's.
+		</member>
+		<member name="drive_sun_direction" type="bool" setter="set_drive_sun_direction" getter="is_driving_sun_direction" default="false">
+			Places the [member sun] light (and the [member moon] light) from [member time_of_day], [member day_of_year], [member latitude] and [member north_heading], and turns the stars with them. The lights it places are moved every frame, so their [member Node.physics_interpolation_mode] is set to off while it drives them (and put back after). Off, the sky follows wherever the sun light is pointed, and the moon stands opposite the sun; with no [member sun], it follows the [member moon] light instead.
+		</member>
+		<member name="environment" type="NodePath" setter="set_environment_path" getter="get_environment_path" default="NodePath(&quot;&quot;)">
+			The [WorldEnvironment] to draw the sky in. Empty: the scene's only one.
+		</member>
+		<member name="ground_albedo" type="Color" setter="set_ground_albedo" getter="get_ground_albedo" default="Color(0.4, 0.4, 0.4, 1)">
+			The planet ground's color: what the sky shows below the horizon where no scene geometry covers it (lit by the sun and the sky, hazed with distance), and how much light it reflects back into the atmosphere (it brightens the multiple scattering). Darker for grass or forest, lighter for sand or snow.
+		</member>
+		<member name="latitude" type="float" setter="set_latitude" getter="get_latitude" default="45.0">
+			Latitude in degrees for [member drive_sun_direction]: positive north. Near 0 the sun passes overhead; toward the poles it stays low.
+		</member>
+		<member name="mie_absorption_color" type="Color" setter="set_mie_absorption_color" getter="get_mie_absorption_color" default="Color(1, 1, 1, 1)">
+			Color of the light the aerosols absorb, times [member mie_absorption_scale].
+		</member>
+		<member name="mie_absorption_scale" type="float" setter="set_mie_absorption_scale" getter="get_mie_absorption_scale" default="0.000444">
+			Absorption by aerosols (dust, smoke) at the ground, per kilometer.
+		</member>
+		<member name="mie_anisotropy" type="float" setter="set_mie_anisotropy" getter="get_mie_anisotropy" default="0.8">
+			How much aerosols scatter forward: higher values give a tighter, brighter glow around the sun.
+		</member>
+		<member name="mie_color" type="Color" setter="set_mie_color" getter="get_mie_color" default="Color(1, 1, 1, 1)">
+			Color of the light aerosols scatter, times [member mie_scale].
+		</member>
+		<member name="mie_scale" type="float" setter="set_mie_scale" getter="get_mie_scale" default="0.003996">
+			Scattering by aerosols at the ground, per kilometer: higher values give a hazier, whiter sky and a bigger glow around the sun.
+		</member>
+		<member name="mie_scale_height" type="float" setter="set_mie_scale_height" getter="get_mie_scale_height" default="1.2">
+			Height in kilometers over which the aerosols thin out by a factor of e.
+		</member>
+		<member name="moon" type="NodePath" setter="set_moon_path" getter="get_moon_path" default="NodePath(&quot;&quot;)">
+			An optional [DirectionalLight3D] for moonlight. The node points it at the moon (opposite the sun, or by the time of day with [member drive_sun_direction]) and, with [member drive_sun_color], sets its color and energy from [member moon_energy], the moon's phase and the air. It takes over from the sun by brightness: it fades in as the sun's light falls toward its own (a full moon rising at sunset comes in as the sun goes down), and stays off while the sun is brighter.
+			For a night with no day, leave [member sun] empty: the moon light is then aimed by hand and the sky follows it, with the sun as far below the horizon as the moon is above it (a moon low over the horizon brings a twilight glow opposite it).
+		</member>
+		<member name="moon_disk_intensity" type="float" setter="set_moon_disk_intensity" getter="get_moon_disk_intensity" default="1.0">
+			Brightness of the moon's disk in the sky. At 1 it's about three times the [member moon_energy] (as Godot's sun disk is against its light), but never too dim to see: brighter than its light, it would feed glow, lens effects and light shafts far more than the moonlight does.
+		</member>
+		<member name="moon_disk_size" type="float" setter="set_moon_disk_size" getter="get_moon_disk_size" default="0.52">
+			Apparent diameter of the moon, in degrees (the real moon's is about 0.52; games often draw it two to four times larger, which shows its face better).
+		</member>
+		<member name="moon_energy" type="float" setter="set_moon_energy" getter="get_moon_energy" default="0.08">
+			Energy of the [member moon] light at full moon, high in the sky.
+		</member>
+		<member name="moon_glow" type="float" setter="set_moon_glow" getter="get_moon_glow" default="1.0">
+			Strength of the moon's aureole: moonlight scattered forward by the haze, a tight glow at the disk's edge and a faint skirt out to ten degrees or so. It follows the moon's brightness and phase and the atmosphere's haze ([member mie_scale]: hazier air, a bigger glow), only at night.
+		</member>
+		<member name="moon_phase" type="float" setter="set_moon_phase" getter="get_moon_phase" default="0.5">
+			The moon's phase: 0 new, 0.25 first quarter, 0.5 full, 0.75 last quarter. With [member drive_sun_direction] it also sets where the moon is (it trails the sun by this fraction of a day). The disk is lit from the sun's direction, so it shows the phase.
+		</member>
+		<member name="moon_texture" type="Texture2D" setter="set_moon_texture" getter="get_moon_texture">
+			An optional face for the moon: an equirectangular (longitude-latitude) map whose center faces the viewer, as albedo. Empty: a procedural face (dark maria over bright highlands, with craters). Either way the moon is lit by the sun as a dusty sphere (Lommel-Seeliger: an even full moon, a sharp terminator), with faint earthshine on its dark side.
+		</member>
+		<member name="moon_tint" type="Color" setter="set_moon_tint" getter="get_moon_tint" default="Color(0.7, 0.8, 1, 1)">
+			Tint of the [member moon] light: moonlight looks bluish to eyes used to the dark.
+		</member>
+		<member name="multi_scattering" type="float" setter="set_multi_scattering" getter="get_multi_scattering" default="1.0">
+			Scales the light scattered more than once. 1 is physical; lower values give a darker, more saturated sky.
+		</member>
+		<member name="night_sky_color" type="Color" setter="set_night_sky_color" getter="get_night_sky_color" default="Color(0.0008, 0.0012, 0.003, 1)">
+			The night sky's own faint glow (starlight, airglow, moonlit air), coming up as the sun sinks past twilight. It also keeps the ambient light from going fully black at night.
+		</member>
+		<member name="north_heading" type="float" setter="set_north_heading" getter="get_north_heading" default="0.0">
+			Where north is for [member drive_sun_direction], in degrees: north is -Z turned this much about +Y (east is then +X turned the same).
+		</member>
+		<member name="ozone_color" type="Color" setter="set_ozone_color" getter="get_ozone_color" default="Color(0.345561, 1, 0.045189, 1)">
+			Color of the light ozone absorbs, times [member ozone_scale]. Ozone keeps the twilight sky blue.
+		</member>
+		<member name="ozone_scale" type="float" setter="set_ozone_scale" getter="get_ozone_scale" default="0.001881">
+			Absorption by ozone at its densest (about 25 km up), per kilometer.
+		</member>
+		<member name="planet_radius" type="float" setter="set_planet_radius" getter="get_planet_radius" default="6360.0">
+			Radius of the planet, in kilometers.
+		</member>
+		<member name="rayleigh_color" type="Color" setter="set_rayleigh_color" getter="get_rayleigh_color" default="Color(0.175287, 0.409607, 1, 1)">
+			Color of the light air molecules scatter, times [member rayleigh_scale]: Earth's makes the sky blue and sunsets red.
+		</member>
+		<member name="rayleigh_scale" type="float" setter="set_rayleigh_scale" getter="get_rayleigh_scale" default="0.0331">
+			Scattering by air molecules at the ground, per kilometer.
+		</member>
+		<member name="rayleigh_scale_height" type="float" setter="set_rayleigh_scale_height" getter="get_rayleigh_scale_height" default="8.0">
+			Height in kilometers over which the air thins out by a factor of e.
+		</member>
+		<member name="sky_intensity" type="float" setter="set_sky_intensity" getter="get_sky_intensity" default="4.0">
+			Brightness of the sky against the sunlight. Physically the sky is only a few percent as bright as sunlit ground, which a real camera's exposure makes up for; 4 matches Godot's usual look without physical light units.
+		</member>
+		<member name="star_intensity" type="float" setter="set_star_intensity" getter="get_star_intensity" default="1.0">
+			Brightness of the stars. They come out as the sun sinks past -2 to -12 degrees and turn with the sky.
+		</member>
+		<member name="sun" type="NodePath" setter="set_sun_path" getter="get_sun_path" default="NodePath(&quot;&quot;)">
+			The [DirectionalLight3D] the sky follows (and, with [member drive_sun_color] and [member drive_sun_direction], the one it drives).
+		</member>
+		<member name="sun_disk_intensity" type="float" setter="set_sun_disk_intensity" getter="get_sun_disk_intensity" default="1.0">
+			Brightness of the sun's disk in the sky. At 1 it's about as bright as Godot's own sky's sun: a bright white on screen, but not so bright that glow, [PhysXLensFlare3D] or [PhysXLightShafts3D] smear it over the sky.
+		</member>
+		<member name="sun_disk_size" type="float" setter="set_sun_disk_size" getter="get_sun_disk_size" default="0.545">
+			Apparent diameter of the sun, in degrees. The disk is drawn in the sky but not in the radiance map, where the light's own specular stands for it.
+		</member>
+		<member name="sun_energy" type="float" setter="set_sun_energy" getter="get_sun_energy" default="-1.0">
+			With [member drive_sun_color], the [member sun] light's energy outside the atmosphere; what reaches the ground is less, the lower the sun. -1: the light's own energy, so adding the sky to a scene keeps its exposure (and the lens effects and light shafts, whose thresholds follow the light's energy).
+		</member>
+		<member name="time_of_day" type="float" setter="set_time_of_day" getter="get_time_of_day" default="12.0">
+			Hour of the day (solar time, 12 is noon) for [member drive_sun_direction].
+		</member>
+		<member name="volumetric_clouds" type="bool" setter="set_volumetric_clouds" getter="is_volumetric_clouds" default="false">
+			Ray marched clouds with real volume, as Unreal's VolumetricCloud: a layer from [member cloud_altitude] up [member cloud_thickness], shaped by a weather map ([member cloud_coverage], [member cloud_scale]) and 3D noise, lit by the sun through the atmosphere with shadow rays toward it and multiple scattering, and by the sky above. After sunset they keep the sun a little longer than the ground, then fall into the planet's shadow; at night the [member moon] lights them, by its phase. They're traced each frame at [member volumetric_resolution] and blended with the frames before (moving the camera fast can leave a brief trail). They're drawn as part of the sky, behind all geometry; [member cloud_shadows] shadows the ground with them. Godot's ambient light and reflections see the cheap cloud layer in their place. Cost on an RTX 5070 at 1080p: about 0.9 ms at the default resolution, 0.45 ms at 0.25.
+		</member>
+		<member name="volumetric_resolution" type="float" setter="set_volumetric_resolution" getter="get_volumetric_resolution" default="0.5">
+			Resolution the [member volumetric_clouds] are traced at, as a fraction of the view's each way. 0.25 costs about half as much as 0.5 and is softer.
+		</member>
+		<member name="wind" type="Vector2" setter="set_wind" getter="get_wind" default="Vector2(10, 4)">
+			Wind that drifts the cloud layer while the game runs, in meters per second along X and Z.
+		</member>
+	</members>
+	<constants>
+		<constant name="CLOUD_TYPE_CUSTOM" value="0" enum="CloudType">
+			The cloud properties as set.
+		</constant>
+		<constant name="CLOUD_TYPE_CUMULUS" value="1" enum="CloudType">
+			Fair-weather heaps: flat bases about 1.5 km up, rounded tops, half the sky.
+		</constant>
+		<constant name="CLOUD_TYPE_STRATOCUMULUS" value="2" enum="CloudType">
+			A low (about 1 km), thin layer of lumpy rolls covering most of the sky, with breaks of blue.
+		</constant>
+		<constant name="CLOUD_TYPE_STRATUS" value="3" enum="CloudType">
+			A low, smooth gray sheet: an overcast day.
+		</constant>
+		<constant name="CLOUD_TYPE_ALTOCUMULUS" value="4" enum="CloudType">
+			A thin mid-level (about 4 km) layer of small puffs.
+		</constant>
+		<constant name="CLOUD_TYPE_ALTOSTRATUS" value="5" enum="CloudType">
+			A thin mid-level sheet, streaky and nearly unbroken.
+		</constant>
+		<constant name="CLOUD_TYPE_CUMULONIMBUS" value="6" enum="CloudType">
+			Storm towers about 9 km tall with dark bases and spreading anvil tops. The tallest clouds cost the most to trace.
+		</constant>
+		<constant name="CLOUD_TYPE_MAX" value="7" enum="CloudType">
+			The number of cloud types.
+		</constant>
+		<constant name="CIRRUS_TYPE_CIRRUS" value="0" enum="CirrusType">
+			Thin streaks stretched along the [member wind].
+		</constant>
+		<constant name="CIRRUS_TYPE_CIRROCUMULUS" value="1" enum="CirrusType">
+			Small puffs lined up in rows across the wind (a mackerel sky). Far off they blend into a thin, even layer.
+		</constant>
+		<constant name="CIRRUS_TYPE_CIRROSTRATUS" value="2" enum="CirrusType">
+			A thin, even veil with faint fibers that whitens the sky, with the 22 degree halo around the sun and the [member moon].
+		</constant>
+	</constants>
+</class>

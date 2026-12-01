@@ -941,6 +941,66 @@ around the sun outward along lines from it (the two stack).
   Godot's volumetric fog), and `demo/editor/flow/light_shafts.tscn`, the same
   with a `PhysXFlow3D` fire in front of the sun.
 
+## Sky and day/night — `PhysXSkyAtmosphere3D`
+
+A physically based sky: add a `PhysXSkyAtmosphere3D`, set its `sun` to the
+scene's `DirectionalLight3D`, and the sky comes from the light scattered in an
+Earth-like atmosphere, by the method Unreal's SkyAtmosphere uses (Hillaire
+2020). Small lookup tables are computed on the GPU, and a sky shader samples
+them. Blue noon skies, white haze at the horizon, orange and red sunsets,
+twilight and night all follow from where the sun is. The sky goes into the
+scene's `WorldEnvironment` (its background mode on Sky), so Godot's ambient
+light and reflections come from it. The `Environment` resource saved with the
+scene isn't changed.
+
+- `drive_sun_color` (on) sets the sun light's color and energy from the air it
+  shines through, and hides the light below the horizon (no shadow cost at
+  night).
+- `drive_sun_direction` places the sun from `time_of_day`, `day_of_year`,
+  `latitude` and `north_heading`. `day_length` (real minutes per day) runs the
+  clock in game.
+- An optional `moon` light, with a `moon_phase`, gives moonlight at night. The
+  moon's disk shows its phase. Stars come out at dusk and turn with the sky.
+  For a night with no day, set only `moon`: the sky follows that light, with
+  the sun as far below the horizon as the moon is above it.
+- `clouds_enabled` adds a cheap cloud layer in the sky shader:
+  - one layer of noise at `cloud_altitude`, drifting with `wind`;
+  - lit by the sun through the atmosphere (orange at sunset) and by the sky
+    above;
+  - also in the radiance map, so overcast skies dim the ambient light.
+
+  The layer is part of the sky: it doesn't shadow the ground or pass in front
+  of geometry.
+- `volumetric_clouds` ray marches real clouds instead (Unreal's VolumetricCloud
+  method): weather map, 3D noise, shadow rays toward the sun, multiple
+  scattering. They're traced at half resolution and blended over frames, then
+  drawn by the sky shader, so they sit behind all geometry. `cloud_shadows`
+  adds their shadows, from the sun by day and the moon by night: the cloud
+  over the camera dims that light itself (its shadows fade under a cloud),
+  and distant ground more shadowed than that is darkened from a shadow map.
+  `cloud_type` picks a kind of cloud (cumulus, stratocumulus, stratus,
+  altocumulus, altostratus, cumulonimbus) by filling in the cloud properties,
+  which stay editable. About 0.9 ms at 1080p on an RTX 5070 (0.45 ms at
+  `volumetric_resolution` 0.25); shadows add under 0.1 ms.
+- `cirrus_coverage` adds high cirrus as a cheap layer above everything, as
+  streaks, small puffs or a thin veil with a halo (`cirrus_type`): 0.05 to
+  0.09 ms.
+- The atmosphere's coefficients (Rayleigh, Mie, ozone, planet size) default to
+  Earth's, in kilometers, and can be changed for other skies. `sky_intensity`
+  sets the sky's brightness against the sunlight. Physically the sky is a few
+  percent of sunlit ground; the default of 4 matches Godot's usual look
+  without physical light units.
+- Cost on an RTX 5070 at 1080p, with the sun moving every frame: about 0.13 ms
+  over no sky, the same as `PhysicalSkyMaterial`. The cloud layer adds
+  about 0.05 ms. Forward+ and Mobile renderers; not Compatibility.
+- Limitations: with several 3D views open in the editor, the volumetric clouds
+  are traced for the last one used (the others show them misplaced); cloud
+  shadows fade out while the sun or moon is low; the volumetric clouds and
+  their shadows haven't been checked in XR.
+- Demos in `demo/editor/sky/`: `sky_cheap.tscn` (the cheap cloud layer),
+  `sky_courtyard_day.tscn`, `sky_courtyard_night.tscn` (moon only) and
+  `sky_courtyard_cycle.tscn` (a full day and night).
+
 ## Cloth — `PhysXCloth3D`
 
 A cloth patch: a generated grid or a supplied triangle mesh, simulated and drawn

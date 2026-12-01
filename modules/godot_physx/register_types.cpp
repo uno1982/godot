@@ -66,6 +66,7 @@
 #include "nodes/physx_shader_optimizer.h"
 #include "nodes/pxtgi_3d.h"
 #include "nodes/pxtgi_emission_meter.h"
+#include "sky/physx_sky_atmosphere_3d.h"
 #include "vehicle/godot_physx_motorcycle_probe.h"
 #include "vehicle/godot_physx_tank_probe.h"
 #include "vehicle/godot_physx_vehicle_probe.h"
@@ -142,6 +143,7 @@ void initialize_godot_physx_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_CLASS(PhysXGroom3D);
 		GDREGISTER_INTERNAL_CLASS(PhysXGroomRenderEffect);
 		GDREGISTER_CLASS(PhysXLightShafts3D);
+		GDREGISTER_CLASS(PhysXSkyAtmosphere3D);
 		GDREGISTER_INTERNAL_CLASS(PhysXLightShaftsEffect);
 		GDREGISTER_CLASS(PXTGI3D);
 		GDREGISTER_CLASS(PXTGIEmissionMeter);

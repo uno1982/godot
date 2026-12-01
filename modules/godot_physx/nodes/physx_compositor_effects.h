@@ -57,6 +57,7 @@ public:
 		ORDER_LENS_DIRT = 4, // last: the shafts and the flare light it too
 		ORDER_GI = 5, // before the opaque pass: its place among the others is moot
 		ORDER_GROOM = 6, // before the transparent pass, as the fluid, and independent of it
+		ORDER_CLOUD_SHADOW = -1, // after the transparent pass, first: Flow's gas and the shafts go over the shaded frame
 	};
 
 	// Every frame (cheap when nothing changed): the world's compositor, and the

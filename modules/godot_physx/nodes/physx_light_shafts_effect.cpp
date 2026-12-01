@@ -415,6 +415,11 @@ void PhysXLightShaftsEffect::_render(int p_callback_type, const RenderData *p_re
 			return;
 		}
 		s = shafts.begin()->value;
+		for (const KeyValue<ObjectID, Snapshot> &e : shafts) {
+			if (e.value.priority > s.priority) {
+				s = e.value;
+			}
+		}
 	}
 	if (p_render_data == nullptr) {
 		return;

@@ -53,6 +53,9 @@ public:
 		RID dirt_texture; // a RenderingServer texture
 		Color color; // tint * intensity
 		float threshold = 0.0f;
+		// Of several instances, the one with the highest priority is drawn: the brightest light's, when a
+		// sun and a moon each carry a set and both are up (twilight).
+		float priority = 0.0f;
 	};
 
 private:

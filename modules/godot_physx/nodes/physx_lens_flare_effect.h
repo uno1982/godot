@@ -56,6 +56,9 @@ public:
 		Color color; // tint * intensity
 		float threshold = 0.0f;
 		float threshold_range = 1.0f;
+		// Of several instances, the one with the highest priority is drawn: the brightest light's, when a
+		// sun and a moon each carry a set and both are up (twilight).
+		float priority = 0.0f;
 		float ghost_intensity = 0.0f;
 		float ghost_chroma_shift = 0.0f;
 		int ghost_count = 0;

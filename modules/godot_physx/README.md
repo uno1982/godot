@@ -974,7 +974,14 @@ scene isn't changed.
 - `volumetric_clouds` ray marches real clouds instead (Unreal's VolumetricCloud
   method): weather map, 3D noise, shadow rays toward the sun, multiple
   scattering. They're traced at half resolution and blended over frames, then
-  drawn by the sky shader, so they sit behind all geometry. `cloud_shadows`
+  drawn by the sky shader, so they sit behind all geometry. `cloud_depth_aware`
+  also draws them in front of geometry, for flying through them or mountains
+  reaching into them: a surface inside the cloud layer's reach is marched from
+  the camera to it, one beyond the layer takes the sky's clouds for its
+  direction, so the clouds match across silhouettes and the horizon. Only
+  surfaces inside the layer are marched, so it adds no measurable time (under
+  0.02 ms in `sky_flight.tscn`).
+  `cloud_shadows`
   adds their shadows, from the sun by day and the moon by night: the cloud
   over the camera dims that light itself (its shadows fade under a cloud),
   and distant ground more shadowed than that is darkened from a shadow map.
@@ -985,6 +992,17 @@ scene isn't changed.
 - `cirrus_coverage` adds high cirrus as a cheap layer above everything, as
   streaks, small puffs or a thin veil with a halo (`cirrus_type`): 0.05 to
   0.09 ms.
+- Aerial perspective, as Unreal's sky atmosphere: geometry sinks into the same
+  air the sky is drawn from, by its distance, so distant mountains turn blue
+  and pale and the far ground meets the horizon in the sky's color. The
+  volumetric clouds use the same air, so a cloud and the ground behind it fade
+  alike. It's on by default, with or without clouds:
+  `aerial_perspective_distance_scale` thickens or thins it (0 turns it off),
+  `aerial_perspective_start_depth` (0.1 km) keeps nearby geometry exact. A
+  pass before the transparent pass applies it (too cheap to measure), so
+  transparent objects don't get it. Godot's fog and volumetric fog still work
+  on top for ground fog and local fog; turn the `Environment`'s distance fog
+  off to avoid hazing the distance twice.
 - The atmosphere's coefficients (Rayleigh, Mie, ozone, planet size) default to
   Earth's, in kilometers, and can be changed for other skies. `sky_intensity`
   sets the sky's brightness against the sunlight. Physically the sky is a few
@@ -996,10 +1014,14 @@ scene isn't changed.
 - Limitations: with several 3D views open in the editor, the volumetric clouds
   are traced for the last one used (the others show them misplaced); cloud
   shadows fade out while the sun or moon is low; the volumetric clouds and
-  their shadows haven't been checked in XR.
+  their shadows haven't been checked in XR; the passes over geometry (aerial
+  perspective, cloud shadows, `cloud_depth_aware`) run before the transparent
+  pass, so transparent objects get none of them; the Mobile renderer with MSAA
+  gives compositor effects no depth, so those passes draw nothing there.
 - Demos in `demo/editor/sky/`: `sky_cheap.tscn` (the cheap cloud layer),
   `sky_courtyard_day.tscn`, `sky_courtyard_night.tscn` (moon only) and
-  `sky_courtyard_cycle.tscn` (a full day and night).
+  `sky_courtyard_cycle.tscn` (a full day and night), `sky_flight.tscn` (fly
+  through the clouds past mountains reaching into them).
 
 ## Cloth — `PhysXCloth3D`
 

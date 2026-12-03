@@ -35,6 +35,12 @@
 		</method>
 	</methods>
 	<members>
+		<member name="aerial_perspective_distance_scale" type="float" setter="set_aerial_perspective_distance_scale" getter="get_aerial_perspective_distance_scale" default="1.0">
+			The air between the camera and what it sees (aerial perspective, as Unreal's sky atmosphere): opaque geometry and the [member volumetric_clouds] sink into the same air the sky is drawn from, by their distance, so distant mountains turn blue and pale, a cloud and the ground behind it fade alike, and the far ground meets the horizon in the sky's own color. Works with or without clouds, and alongside the [Environment]'s fog and volumetric fog (use those for ground fog and local fog; turning the [Environment]'s distance fog off avoids hazing the distance twice). Distances are multiplied by this before the lookup: above 1 the air is thicker, 0 turns it off. A table of the air's light and transmittance by direction and distance is made when the sun or the viewer's height changes; a pass before the transparent pass applies it to each opaque pixel (too cheap to measure on an RTX 5070 at 1080p). Transparent objects are drawn after it and don't get it. The Mobile renderer with MSAA gives compositor effects no depth, so it draws nothing there.
+		</member>
+		<member name="aerial_perspective_start_depth" type="float" setter="set_aerial_perspective_start_depth" getter="get_aerial_perspective_start_depth" default="0.1">
+			Distance from the camera, in kilometers, before which there's no [member aerial_perspective_distance_scale] air: nearby geometry keeps its exact colors.
+		</member>
 		<member name="atmosphere_height" type="float" setter="set_atmosphere_height" getter="get_atmosphere_height" default="60.0">
 			Height of the top of the atmosphere above the ground, in kilometers.
 		</member>
@@ -74,6 +80,9 @@
 		<member name="cloud_coverage" type="float" setter="set_cloud_coverage" getter="get_cloud_coverage" default="0.45">
 			How much of the sky the clouds cover: 0 clear, 1 overcast.
 		</member>
+		<member name="cloud_depth_aware" type="bool" setter="set_cloud_depth_aware" getter="is_cloud_depth_aware" default="false">
+			If [code]true[/code], the [member volumetric_clouds] are also drawn in front of the scene's geometry: a mountain reaching into the cloud layer disappears into it, an aircraft flying into a cloud is hidden by it, and from above the layer the clouds cover the ground. The sky keeps drawing its own clouds; over geometry, a pass lays the clouds between the camera and each surface: a surface inside the layer's reach is ray marched from the camera to it, at [member volumetric_resolution] and blended over frames, and one beyond the layer's far side takes the sky's clouds for its direction, so the clouds match on both sides of a silhouette and of the horizon. The clouds over geometry fade into the same aerial perspective as the geometry behind them. Only the surfaces inside the layer's reach are marched: on an RTX 5070 at 1080p it added no measurable time (under 0.02 ms) below, inside and above the layer in [code]sky_flight.tscn[/code]. Without it the clouds are part of the sky, behind all geometry, which is enough when the camera stays on the ground and nothing reaches the clouds. The clouds are drawn before the transparent pass: transparent objects go over them (a window in front of a cloud isn't clouded).
+		</member>
 		<member name="cloud_density" type="float" setter="set_cloud_density" getter="get_cloud_density" default="1.0">
 			How dense the [member volumetric_clouds] are: higher values give darker undersides and sharper edges.
 		</member>
@@ -81,7 +90,10 @@
 			How much fine detail eats into the [member volumetric_clouds]' edges: wisps at the bottom, billows at the top. Low values give smooth sheets.
 		</member>
 		<member name="cloud_fade_distance" type="float" setter="set_cloud_fade_distance" getter="get_cloud_fade_distance" default="40.0">
-			Distance, in kilometers, over which the clouds fade into the haze toward the horizon.
+			Distance, in kilometers, over which the cheap cloud layer ([member clouds_enabled]) fades out toward the horizon. The [member volumetric_clouds] sink into the air by [member aerial_perspective_distance_scale] instead.
+		</member>
+		<member name="cloud_multiple_scattering" type="float" setter="set_cloud_multiple_scattering" getter="get_cloud_multiple_scattering" default="0.25">
+			How much sunlight the [member volumetric_clouds] scatter more than once inside them. Low values keep thick clouds dark inside and give them dark bases from below; higher ones make them bright and milky, which reads better from inside a cloud (flying through it with [member cloud_depth_aware]) but flattens the bases seen from below. 0: single scattering only; 0.5 suits flying.
 		</member>
 		<member name="cloud_opacity" type="float" setter="set_cloud_opacity" getter="get_cloud_opacity" default="1.0">
 			How opaque the thickest clouds are.
@@ -89,11 +101,11 @@
 		<member name="cloud_scale" type="float" setter="set_cloud_scale" getter="get_cloud_scale" default="6.0">
 			Size of the cloud pattern, in kilometers: larger values give bigger, broader clouds.
 		</member>
-		<member name="cloud_shadow_strength" type="float" setter="set_cloud_shadow_strength" getter="get_cloud_shadow_strength" default="1.0">
-			How much a thick cloud blocks the sun (or moon) for [member cloud_shadows]: 1 takes all its direct light away (its shadows fade, the sky's light remains), lower values leave some.
+		<member name="cloud_shadow_strength" type="float" setter="set_cloud_shadow_strength" getter="get_cloud_shadow_strength" default="0.65">
+			How much a thick cloud blocks the sun (or moon) for [member cloud_shadows]: 1 takes all its direct light away from the ground under it (the sky's light remains), lower values leave some (a cloud scatters much of the sunlight on toward the ground: the default 0.65 leaves about a third). 0: no cloud shadows.
 		</member>
 		<member name="cloud_shadows" type="bool" setter="set_cloud_shadows" getter="is_cloud_shadows" default="false">
-			The [member volumetric_clouds] shadow the scene. Each frame a shadow map of the clouds' depth toward the sun (the [member moon] by night) is made for a 20 km square around where the camera's way to that light meets the clouds. The cloud over the camera dims the [member sun] (or [member moon]) light itself (read back from the map a frame or two late), so under a cloud the direct light and its shadows fade and the sky's light remains, for every material, PXTGI included; the light is dimmed, never hidden. Ground more shadowed than where the camera is (a cloud's shadow on distant terrain) is darkened by a pass after the transparent pass. A cloud's shadow is kilometers wide with an edge soft over tens of meters, so a small area goes in and out of shadow as a whole. Needs [member volumetric_clouds] (and [member drive_sun_color] for the light dimming); fades out as the sun sets, and comes back with the moon once it lights the clouds. Under 0.1 ms on an RTX 5070 at 1080p. [PhysXLightShafts3D] measures the sky against the light's clear-sky energy, so a sun behind a cloud stops streaming.
+			The [member volumetric_clouds] shadow the scene. Each frame a shadow map of the clouds' depth toward the sun (the [member moon] by night) is made for a 20 km square around where the camera's way to that light meets the clouds, and a pass before the transparent pass darkens each opaque pixel by the cloud between it and the light, wherever the camera is (as under a roof: ground in the sun stays sunlit seen from under a cloud). A cloud dims the light rather than blocking it (it scatters much of it on toward the ground). On the Forward+ renderer only the light a surface gets from the sun is dimmed (by how much it faces the light), so faces lit by the sky alone keep their light; the Mobile renderer (and stereo views) darken the whole color, by less. The light's energy isn't changed; under the cloud over the camera, geometry's own shadows fade by the light's shadow opacity (a cloud that takes the direct light leaves less for geometry to block), so at full strength they blend into the cloud's shadow; the light's own opacity is put back when the node stops driving it. Geometry's shadows reach only a short way from the camera, inside one cloud's shadow. A cloud's shadow is kilometers wide with an edge soft over tens of meters. Needs [member volumetric_clouds]; fades out as the sun sets, and comes back with the moon once it lights the clouds. Under 0.1 ms on an RTX 5070 at 1080p. [PhysXLightShafts3D] measures the sky against the light's clear-sky energy, so a sun behind a cloud stops streaming.
 		</member>
 		<member name="cloud_shape_scale" type="float" setter="set_cloud_shape_scale" getter="get_cloud_shape_scale" default="1.0">
 			Size of the [member volumetric_clouds]' shapes against the layer's thickness: below 1 smaller puffs (altocumulus), above 1 broader masses.

@@ -155,16 +155,50 @@ layout(set = 0, binding = 0, std140) uniform CloudParams {
 	vec4 shape; // x: coverage, y: extinction (1/km) of the densest cloud, z: weather scale (km), w: shape scale (km)
 	vec4 wind; // xy: weather offset (km), z: shape drift (km), w: detail strength
 	vec4 sun; // xyz: toward the key light (the sun; the moon at night), w: its strength against the sun's
-	vec4 light; // x: shadow ray length (km), y: sun scale (over the sky intensity), z: ambient scale, w: haze distance (km)
+	vec4 light; // x: shadow ray length (km), y: sun scale (over the sky intensity), z: ambient scale, w: aerial perspective distance scale (0: none)
 	vec4 night; // rgb: the night sky's glow
 	vec4 sizes; // trace w, h; sky view w, h
-	vec4 atm; // x: atmosphere bottom radius, y: atmosphere top radius
+	vec4 atm; // x: atmosphere bottom radius, y: atmosphere top radius, z: aerial perspective table depth (km), w: its start (km)
 	vec4 tint; // rgb: cloud color
 	vec4 shadow; // x: half the cloud shadow map's width (km), yz: its center (km from the camera over x, z)
 	vec4 profile; // the cloud type's shape over height: x bottom rise, y top fade start, z anvil, w erosion
-	vec4 shape2; // x: stretch along the wind (1: none), y: density toward the bottom (0: even)
+	vec4 shape2; // x: stretch along the wind (1: none), y: density toward the bottom (0: even), z: multiple scattering (0..1)
 	vec4 key_color; // rgb: the key light's tint (white for the sun, the moon's tint)
 } C;
+)";
+
+// The aerial perspective table's lookup (the sky node's, shared by the clouds and the pass over geometry); the includer
+// declares `sampler3D aerial_lut`. Toward world direction d from height h (km from the planet's center), dist km away:
+// rgb the air's light in front (the sky's units, before its intensity), a what gets through. p: x the table's depth
+// (km), y where it starts (km), z the distance scale (0: none), w the planet's radius (km).
+inline const char *AERIAL_LOOKUP = R"(
+vec4 aerial_at(vec3 d, float h, float dist, vec4 p) {
+	if (p.z <= 0.0) {
+		return vec4(0.0, 0.0, 0.0, 1.0);
+	}
+	float w = sqrt(clamp(max(dist - p.y, 0.0) * p.z / p.x, 0.0, 1.0));
+	vec3 size = vec3(textureSize(aerial_lut, 0));
+	// The sky view table's layout: latitude (rows packed toward the horizon), world longitude.
+	float v_horizon = sqrt(max(0.0, h * h - p.w * p.w));
+	float beta = acos(clamp(v_horizon / h, -1.0, 1.0));
+	float zenith_horizon = 3.14159265359 - beta;
+	float view_zenith = acos(clamp(d.y, -1.0, 1.0));
+	vec2 uv;
+	if (view_zenith <= zenith_horizon) {
+		float c = clamp(view_zenith / zenith_horizon, 0.0, 1.0);
+		uv.y = (1.0 - sqrt(1.0 - c)) * 0.5;
+	} else {
+		float c = clamp((view_zenith - zenith_horizon) / beta, 0.0, 1.0);
+		uv.y = sqrt(c) * 0.5 + 0.5;
+	}
+	float lon = atan(d.z, d.x);
+	uv.x = (lon < 0.0 ? lon + 6.28318530718 : lon) / 6.28318530718;
+	uv = (uv + 0.5 / size.xy) * (size.xy / (size.xy + 1.0));
+	vec4 ap = textureLod(aerial_lut, vec3(uv, w), 0.0);
+	// Nearer than the first slice's center: toward none at the viewer.
+	float fade = clamp(w * size.z * 2.0, 0.0, 1.0);
+	return vec4(ap.rgb * fade, mix(1.0, ap.a, fade));
+}
 )";
 
 // The clouds' shape (shared by the trace and the shadow map).
@@ -256,11 +290,12 @@ float density(vec3 p, float cov, bool detail) {
 }
 )";
 
-inline const char *CLOUD_TRACE = R"(
-layout(local_size_x = 8, local_size_y = 8) in;
+// The march through the layer (shared by the sky's trace and the pass over the scene's geometry).
+inline const char *CLOUD_MARCH = R"(
 layout(set = 0, binding = 4) uniform sampler2D transmittance_lut;
 layout(set = 0, binding = 5) uniform sampler2D sky_view_lut;
-layout(set = 0, binding = 6, rgba16f) uniform restrict writeonly image2D out_clouds;
+layout(set = 0, binding = 11) uniform sampler3D aerial_lut;
+@AERIAL_LOOKUP@
 
 // The sky view table's uv for direction d seen from height h (as the sky shader's lookup).
 vec2 sky_view_uv(vec3 d, float h) {
@@ -290,52 +325,44 @@ float ign(vec2 px, float frame) {
 	return fract(n + frame * 0.6180339887);
 }
 
-void main() {
-	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-	vec2 size = C.sizes.xy;
-	if (any(greaterThanEqual(px, ivec2(size)))) {
-		return;
-	}
-	vec2 ndc = (vec2(px) + 0.5) / size * 2.0 - 1.0;
-	vec4 v = C.inv_vp * vec4(ndc, 0.5, 1.0);
-	vec3 d = normalize(v.xyz / v.w);
-	vec3 o = C.origin.xyz;
-
-	// The stretch of the ray inside the cloud layer (from below: from the bottom up to the top).
+// The stretch of the ray from o along d inside the cloud layer (from below: from the bottom up to the top), as
+// (start, end); end <= start when it misses. p_ground: a ray from below the layer that hits the ground misses. From in
+// or above the layer, a ray through the layer's bottom ends there only if it goes on into the ground; one that misses
+// the ground dips under the bottom and comes back up into the layer (the air under it is empty: marched as empty
+// steps). Ending it at the bottom left the clouds beyond the dip out: a line at the bottom's horizon, between rays
+// just above it (on through the layer) and just below (ending where they leave it).
+vec2 layer_span(vec3 o, vec3 d, bool p_ground) {
 	vec2 t_top = ray_sphere(o, d, C.layer.y);
 	vec2 t_bottom = ray_sphere(o, d, C.layer.x);
-	vec2 t_ground = ray_sphere(o, d, C.layer.z);
 	float r = length(o);
 	float t0;
 	float t1;
+	bool into_ground = t_bottom.x > 0.0 && ray_sphere(o, d, C.layer.z).x > 0.0;
 	if (r < C.layer.x) {
-		if (t_ground.x > 0.0) {
-			imageStore(out_clouds, px, vec4(0.0, 0.0, 0.0, 1.0));
-			return;
+		if (p_ground && ray_sphere(o, d, C.layer.z).x > 0.0) {
+			return vec2(0.0);
 		}
 		t0 = t_bottom.y;
 		t1 = t_top.y;
 	} else if (r < C.layer.y) {
 		t0 = 0.0;
-		t1 = (t_bottom.x > 0.0) ? t_bottom.x : t_top.y;
+		t1 = into_ground ? t_bottom.x : t_top.y;
 	} else {
 		if (t_top.x < 0.0) {
-			imageStore(out_clouds, px, vec4(0.0, 0.0, 0.0, 1.0));
-			return;
+			return vec2(0.0);
 		}
 		t0 = t_top.x;
-		t1 = (t_bottom.x > 0.0) ? t_bottom.x : t_top.y;
+		t1 = into_ground ? t_bottom.x : t_top.y;
 	}
-	t1 = min(t1, t0 + C.layer.w);
-	if (t1 <= t0) {
-		imageStore(out_clouds, px, vec4(0.0, 0.0, 0.0, 1.0));
-		return;
-	}
+	return vec2(t0, min(t1, t0 + C.layer.w));
+}
 
+// The clouds' light (rgb, before the sky intensity) and transmittance (a) along o + d * [t0, t1]; px seeds the jitter.
+vec4 cloud_march(vec3 o, vec3 d, float t0, float t1, vec2 px) {
 	float span = t1 - t0;
 	int steps = int(mix(48.0, 128.0, clamp(span / 30.0, 0.0, 1.0)));
 	float dt = span / float(steps);
-	float t = t0 + dt * ign(vec2(px), C.origin.w);
+	float t = t0 + dt * ign(px, C.origin.w);
 
 	vec3 sun = C.sun.xyz;
 	float cos_theta = dot(d, sun);
@@ -346,7 +373,10 @@ void main() {
 
 	vec3 L = vec3(0.0);
 	float T = 1.0;
-	float t_front = -1.0;
+	// Where along the ray the cloud is, weighted by how much light each step takes (Unreal's): the depth the air in
+	// front of it is looked up at.
+	float t_weighted = 0.0;
+	float weight = 0.0;
 	// Adaptive steps: coarse through empty air; at the first cloud, back up a step and go on in fine steps (the long
 	// rays of a tall cloud would otherwise slice its surface into terraces), back to coarse after a run of empty ones.
 	// Rays end where the cloud turns opaque, so the fine steps are few.
@@ -372,15 +402,12 @@ void main() {
 			// Fine where the terraces would show: 100 m near, growing with distance (far off they're under a pixel).
 			dt_fine = clamp(t * 0.01, 0.1, dt_coarse);
 			empty_fine = 0;
-			t = max(t - dt_coarse, t0) + dt_fine * ign(vec2(px) + vec2(5.0, 11.0), C.origin.w);
+			t = max(t - dt_coarse, t0) + dt_fine * ign(px + vec2(5.0, 11.0), C.origin.w);
 			continue;
 		}
 		dt = fine ? dt_fine : dt_coarse;
 		if (sigma > 0.0) {
 			empty_fine = 0;
-			if (t_front < 0.0) {
-				t_front = t;
-			}
 			float h = layer_fraction(p);
 			vec3 up = normalize(p);
 			// The key light through the air, and not at all where the planet is in its way (after sunset the clouds keep
@@ -394,7 +421,7 @@ void main() {
 			float prev = 0.0;
 			const int SHADOW_STEPS = 6;
 			// Jittered within each segment too (decorrelated from the view ray's), averaged over frames.
-			float shadow_jitter = ign(vec2(px) + vec2(37.0, 17.0), C.origin.w + 0.5);
+			float shadow_jitter = ign(px + vec2(37.0, 17.0), C.origin.w + 0.5);
 			for (int s = 1; s <= SHADOW_STEPS; s++) {
 				float nt = float(s) / float(SHADOW_STEPS);
 				nt *= nt;
@@ -412,32 +439,120 @@ void main() {
 			float a = 1.0;
 			float b = 1.0;
 			float c = 1.0;
-			for (int ms = 0; ms < 3; ms++) {
-				sun_light += a * exp(-od * b) * phase(cos_theta, c);
-				a *= 0.6;
-				b *= 0.35;
+			// Multiple scattering as octaves (Wrenninge): each one weaker (a), less attenuated (b) and less forward (c).
+			// cloud_multiple_scattering s sets 1 + 8 s octaves (the last one partial, so it fades in smoothly), and
+			// how much each keeps: 0 single scattering, 0.25 three octaves (0.6, 0.35), 1 nine (0.9, 0.8).
+			float ms_s = C.shape2.z;
+			float ms_n = 1.0 + 8.0 * ms_s;
+			float ms_a = 0.5 + 0.4 * ms_s;
+			float ms_b = 0.2 + 0.6 * ms_s;
+			for (int ms = 0; float(ms) < ms_n; ms++) {
+				sun_light += min(ms_n - float(ms), 1.0) * a * exp(-od * b) * phase(cos_theta, c);
+				a *= ms_a;
+				b *= ms_b;
 				c *= 0.4;
 			}
 			sun_light *= sun_T * C.light.y * C.sun.w * C.key_color.rgb;
 			// Sky light from the dome above (isotropic: half the sphere's radiance), dimmer toward the cloud's bottom.
 			vec3 ambient = sky_up * 0.5 * C.light.z * (0.25 + 0.75 * h);
 			vec3 S = (sun_light + ambient) * sigma * C.tint.rgb;
-			float step_T = exp(-sigma * dt);
+			// The last step stops at the ray's end (a surface in the cloud).
+			float step_T = exp(-sigma * min(dt, t1 - t + dt * 0.5));
 			L += T * (S - S * step_T) / max(sigma, 1e-6);
+			t_weighted += t * T * (1.0 - step_T);
+			weight += T * (1.0 - step_T);
 			T *= step_T;
 		} else if (fine && ++empty_fine > 6) {
 			fine = false;
 		}
 		t += dt;
-	}	if (t_front > 0.0 && C.light.w > 0.0) {
-		// Far clouds sink into the haze in front of them: their light turns to the air's own color (the sky view
-		// table: the atmosphere alone) while they stay as opaque -- what's behind them (cirrus, stars, the moon) must
-		// not show through.
-		float haze = 1.0 - exp(-t_front / C.light.w);
-		vec3 air = textureLod(sky_view_lut, sky_view_uv(d, length(o)), 0.0).rgb + C.night.rgb;
-		L = mix(L, air * (1.0 - T), haze);
 	}
-	imageStore(out_clouds, px, vec4(L, T));
+	if (weight > 1e-4) {
+		// The air in front of the cloud (the aerial perspective, as geometry gets it): the cloud's light dims through it,
+		// and the air's own light covers it as far as the cloud hides what's behind (the sky behind already has it).
+		vec4 ap = aerial_at(d, length(o), t_weighted / weight, vec4(C.atm.z, C.atm.w, C.light.w, C.atm.x));
+		L = L * ap.a + (ap.rgb + C.night.rgb * (1.0 - ap.a)) * (1.0 - T);
+	}
+	return vec4(L, T);
+}
+)";
+
+// The sky's trace: each texel a direction of the widened, rotation-only frustum (C.inv_vp).
+inline const char *CLOUD_TRACE = R"(
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 6, rgba16f) uniform restrict writeonly image2D out_clouds;
+
+void main() {
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	vec2 size = C.sizes.xy;
+	if (any(greaterThanEqual(px, ivec2(size)))) {
+		return;
+	}
+	vec2 ndc = (vec2(px) + 0.5) / size * 2.0 - 1.0;
+	vec4 v = C.inv_vp * vec4(ndc, 0.5, 1.0);
+	vec3 d = normalize(v.xyz / v.w);
+	vec2 t = layer_span(C.origin.xyz, d, true);
+	vec4 result = vec4(0.0, 0.0, 0.0, 1.0);
+	if (t.y > t.x) {
+		result = cloud_march(C.origin.xyz, d, t.x, t.y, vec2(px));
+	}
+	imageStore(out_clouds, px, result);
+}
+)";
+
+// The clouds in front of geometry inside the cloud layer's reach (cloud_depth_aware): each texel (a fraction of the
+// frame's size) whose surface is before the layer's far side marches from the camera to it, through the part of the
+// way inside the layer; the rest stop at once (most of them in ground-level scenes).
+inline const char *CLOUD_SCENE = R"(
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 8) uniform sampler2D scene_depth;
+layout(set = 0, binding = 9, rgba16f) uniform restrict writeonly image2D out_scene;
+// xyz: the surface's world position (meters, for the temporal pass's reprojection); w: the surface's distance (km) when
+// it's inside the layer's reach, 0 when no cloud is in front of it, -1 for the sky and geometry beyond the layer (the
+// sky's clouds).
+layout(set = 0, binding = 10, rgba32f) uniform restrict writeonly image2D out_position;
+layout(push_constant, std430) uniform ScenePush {
+	mat4 inv_view_proj; // clip -> world (meters)
+	vec4 camera; // xyz: the camera (world meters), w: unused
+	vec4 origin; // xyz: the sky node (sea level, world meters)
+} S;
+
+void main() {
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 size = imageSize(out_scene);
+	if (any(greaterThanEqual(px, size))) {
+		return;
+	}
+	ivec2 depth_size = textureSize(scene_depth, 0);
+	// The full-size pixel at the texel's center. (Taking the nearest of the texel's pixels made its sample jump between
+	// the block's corners over smooth ground: a moire of rings in the distances, crawling as the camera moved.) An edge
+	// gets texels on both sides of it; the upsample matches pixels to them by distance.
+	ivec2 q = min(ivec2((vec2(px) + 0.5) * vec2(depth_size) / vec2(size)), depth_size - 1);
+	float z = texelFetch(scene_depth, q, 0).r;
+	vec2 ndc = (vec2(q) + 0.5) / vec2(depth_size) * 2.0 - 1.0;
+	vec3 o = (S.camera.xyz - S.origin.xyz) * 0.001 + vec3(0.0, C.layer.z, 0.0);
+	// Only geometry inside the cloud layer's reach is marched here: the sky (reverse Z: 0 is the far plane) and
+	// geometry beyond the layer's far side take the sky's own clouds (its trace, looked up by direction), so the two
+	// sides of the horizon are one method.
+	vec4 result = vec4(0.0, 0.0, 0.0, 1.0);
+	vec3 world = vec3(0.0);
+	float end = -1.0;
+	if (z > 0.0) {
+		vec4 w = S.inv_view_proj * vec4(ndc, z, 1.0);
+		world = w.xyz / w.w;
+		vec3 rel = (world - S.camera.xyz) * 0.001;
+		float dist = length(rel);
+		vec3 d = rel / max(dist, 1e-9);
+		vec2 t = layer_span(o, d, false);
+		if (t.y <= t.x || dist <= t.x) {
+			end = 0.0; // no cloud before the surface
+		} else if (dist < t.y) {
+			result = cloud_march(o, d, t.x, dist, vec2(px));
+			end = dist;
+		}
+	}
+	imageStore(out_scene, px, result);
+	imageStore(out_position, px, vec4(world, end));
 }
 )";
 

@@ -32,6 +32,8 @@
 
 #include "../godot_physx_render_thread.h"
 #include "../nodes/physx_compositor_effects.h"
+#include "physx_aerial_perspective_effect.h"
+#include "physx_cloud_scene_effect.h"
 #include "physx_cloud_shadow_effect.h"
 #include "physx_sky_clouds_glsl.h"
 
@@ -71,6 +73,12 @@ constexpr int TRANSMITTANCE_H = 64;
 constexpr int MULTI_SCATTERING_SIZE = 32;
 constexpr int SKY_VIEW_W = 192;
 constexpr int SKY_VIEW_H = 108;
+// The aerial perspective table: longitude, latitude (the sky view table's layout), distance (Unreal's is 32x32x16
+// over the camera's frustum, 96 km; this one covers every direction, and the farthest clouds).
+constexpr int AERIAL_W = 64;
+constexpr int AERIAL_H = 64;
+constexpr int AERIAL_D = 32;
+constexpr float AERIAL_DEPTH_KM = 160.0f;
 
 constexpr int PARAM_FLOATS = 36; // 9 vec4, see Params in COMMON
 using ParamBlock = std::array<float, PARAM_FLOATS>;
@@ -92,7 +100,7 @@ layout(set = 0, binding = 0, std140) uniform Params {
 	vec4 ground; // rgb: ground albedo
 	vec4 sun; // xyz: toward the sun
 	vec4 sizes; // transmittance w, h; sky view w, h
-	vec4 sizes2; // x: multiple scattering size
+	vec4 sizes2; // x: multiple scattering size, y: the aerial perspective table's depth (km)
 } P;
 
 // Nearest intersection ahead of o along d with a sphere of radius r around the origin, -1 if none.
@@ -398,6 +406,82 @@ void main() {
 	// The ground below the horizon lit by the sun (its sky light is added where the sky is drawn).
 	vec3 L = integrate(o, d, normalize(P.sun.xyz), true, true, true, 4.0, 32.0, multi_as_1);
 	imageStore(out_lut, px, vec4(L, 1.0));
+}
+)";
+
+// The aerial perspective (Unreal's camera aerial perspective volume): the light the air scatters toward the viewer
+// between it and each distance, and how much of what's there gets through. The atmosphere is the same all around the
+// planet, so it's indexed by world direction (the sky view table's layout) instead of the camera's frustum: one
+// table for every view, the sky's clouds and geometry alike, made when the sun or the viewer's height changes.
+// Slices are spread quadratically (dense near the viewer) up to P.sizes2.y km; each column is marched once, front to
+// back, through all its slices.
+const char *AERIAL_PASS = R"(
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 1) uniform sampler2D transmittance_lut;
+layout(set = 0, binding = 2) uniform sampler2D multi_scattering_lut;
+layout(set = 0, binding = 3, rgba16f) uniform restrict writeonly image3D out_lut;
+#define HAS_MULTI_SCATTERING
+@INTEGRATE@
+
+void main() {
+	ivec3 size = imageSize(out_lut);
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(px, size.xy))) {
+		return;
+	}
+	vec2 sz = vec2(size.xy);
+	vec2 uv = (vec2(px) + 0.5) / sz;
+	uv = (uv - 0.5 / sz) * (sz / (sz - 1.0));
+	float h = P.mie_absorption.a;
+	float v_horizon = sqrt(max(0.0, h * h - P.radii.x * P.radii.x));
+	float beta = acos(clamp(v_horizon / h, -1.0, 1.0));
+	float zenith_horizon = PI - beta;
+	float view_zenith;
+	if (uv.y < 0.5) {
+		float c = 1.0 - 2.0 * uv.y;
+		c = 1.0 - c * c;
+		view_zenith = zenith_horizon * c;
+	} else {
+		float c = uv.y * 2.0 - 1.0;
+		view_zenith = zenith_horizon + beta * c * c;
+	}
+	float lon = uv.x * 2.0 * PI;
+	vec3 d = vec3(sin(view_zenith) * cos(lon), cos(view_zenith), sin(view_zenith) * sin(lon));
+	vec3 o = vec3(0.0, h, 0.0);
+
+	vec3 light = normalize(P.sun.xyz);
+	float cos_theta = dot(light, d);
+	float mie_phase = hg_phase(P.rayleigh.a, -cos_theta);
+	float ray_phase = rayleigh_phase(cos_theta);
+	// The air ends at the ground: slices past it keep what's in front of it.
+	float t_ground = ray_sphere(o, d, P.radii.x);
+
+	vec3 L = vec3(0.0);
+	vec3 throughput = vec3(1.0);
+	float t = 0.0;
+	const int SUB = 4;
+	for (int s = 0; s < size.z; s++) {
+		float w = (float(s) + 0.5) / float(size.z);
+		float t_end = P.sizes2.y * w * w;
+		if (t_ground >= 0.0) {
+			t_end = min(t_end, t_ground);
+		}
+		float dt = max(t_end - t, 0.0) / float(SUB);
+		for (int k = 0; k < SUB && dt > 0.0; k++) {
+			vec3 p = o + d * (t + dt * (float(k) + 0.5));
+			float ph = length(p);
+			Medium m = sample_medium(p);
+			vec3 step_transmittance = exp(-m.extinction * dt);
+			vec3 up = p / ph;
+			float cos_light = dot(light, up);
+			float planet_shadow = ray_sphere(p, light, P.radii.x) >= 0.0 ? 0.0 : 1.0;
+			vec3 S = planet_shadow * transmittance_at(ph, cos_light) * (m.scattering_mie * mie_phase + m.scattering_ray * ray_phase) + multi_scattering_at(p, cos_light) * m.scattering;
+			L += throughput * (S - S * step_transmittance) / max(m.extinction, vec3(1e-9));
+			throughput *= step_transmittance;
+		}
+		t = max(t, t_end);
+		imageStore(out_lut, ivec3(px, s), vec4(L, dot(throughput, vec3(1.0 / 3.0))));
+	}
 }
 )";
 
@@ -814,6 +898,7 @@ struct PhysXSkyAtmosphere3D::GPU {
 		PASS_TRANSMITTANCE,
 		PASS_MULTI_SCATTERING,
 		PASS_SKY_VIEW,
+		PASS_AERIAL,
 		PASS_COUNT,
 	};
 	bool failed = false;
@@ -822,18 +907,19 @@ struct PhysXSkyAtmosphere3D::GPU {
 	RID params;
 	RID sampler;
 	RID transmittance, multi_scattering, sky_view;
+	RID aerial; // 3D: the aerial perspective (rgb: the air's light toward the viewer, a: transmittance)
 	SafeFlag ready; // the tables exist (main thread may hook them up)
 
 	bool ensure(RenderingDevice *p_rd) {
-		if (pipelines[PASS_SKY_VIEW].is_valid()) {
+		if (pipelines[PASS_AERIAL].is_valid()) {
 			return true;
 		}
 		if (failed) {
 			return false;
 		}
 		failed = true;
-		const char *passes[PASS_COUNT] = { TRANSMITTANCE_PASS, MULTI_SCATTERING_PASS, SKY_VIEW_PASS };
-		const char *names[PASS_COUNT] = { "transmittance", "multiple scattering", "sky view" };
+		const char *passes[PASS_COUNT] = { TRANSMITTANCE_PASS, MULTI_SCATTERING_PASS, SKY_VIEW_PASS, AERIAL_PASS };
+		const char *names[PASS_COUNT] = { "transmittance", "multiple scattering", "sky view", "aerial perspective" };
 		for (int i = 0; i < PASS_COUNT; i++) {
 			const String source = String("#[compute]\n") + COMMON + String(passes[i]).replace("@INTEGRATE@", INTEGRATE);
 			Ref<RDShaderFile> file;
@@ -868,6 +954,17 @@ struct PhysXSkyAtmosphere3D::GPU {
 		transmittance = table(TRANSMITTANCE_W, TRANSMITTANCE_H);
 		multi_scattering = table(MULTI_SCATTERING_SIZE, MULTI_SCATTERING_SIZE);
 		sky_view = table(SKY_VIEW_W, SKY_VIEW_H);
+		{
+			RD::TextureFormat tf;
+			tf.texture_type = RD::TEXTURE_TYPE_3D;
+			tf.width = AERIAL_W;
+			tf.height = AERIAL_H;
+			tf.depth = AERIAL_D;
+			tf.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+			tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+			aerial = p_rd->texture_create(tf, RD::TextureView());
+			p_rd->texture_clear(aerial, Color(0, 0, 0, 1), 0, 1, 0, 1);
+		}
 		failed = false;
 		ready.set();
 		return true;
@@ -897,6 +994,7 @@ struct PhysXSkyAtmosphere3D::GPU {
 			dispatch(p_rd, PASS_MULTI_SCATTERING, { u_params, RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ sampler, transmittance })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, multi_scattering) }, MULTI_SCATTERING_SIZE, MULTI_SCATTERING_SIZE);
 		}
 		dispatch(p_rd, PASS_SKY_VIEW, { u_params, RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ sampler, transmittance })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 2, Vector<RID>({ sampler, multi_scattering })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, sky_view) }, SKY_VIEW_W, SKY_VIEW_H);
+		dispatch(p_rd, PASS_AERIAL, { u_params, RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ sampler, transmittance })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 2, Vector<RID>({ sampler, multi_scattering })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, aerial) }, AERIAL_W, AERIAL_H);
 	}
 
 	// The volumetric clouds: noise made once, then each frame a trace into `trace`, blended with last frame's
@@ -918,13 +1016,14 @@ struct PhysXSkyAtmosphere3D::GPU {
 	RID base_noise, detail_noise, weather;
 	RID trace, history, clouds;
 	RID shadow_map; // the clouds' optical depth toward the sun, around the camera (made while cloud shadows are on)
-	RID shadow_probe; // 1x1: the map's center (the camera), read back for the sun light
+	RID shadow_probe; // 1x1: the map's center (the camera's spot), read back for geometry's shadows
 	Size2i cloud_size;
 	std::atomic<uint64_t> published_clouds{ 0 }; // the RID the sky shader should read (main thread hooks it up)
 	// Cloud textures replaced by a resize, freed a few traces later: the sky material's texture still wraps the old one
 	// until the main thread hooks up the new one, and freeing it under that wrapper leaves the wrapper dangling.
 	LocalVector<Pair<RID, int>> retired;
 	std::atomic<uint64_t> published_shadow{ 0 }; // the shadow map, for the cloud shadow effect
+	SafeFlag clouds_ready; // the cloud noise and parameters exist (the scene effect may read their RIDs)
 
 	bool ensure_clouds(RenderingDevice *p_rd) {
 		if (cloud_pipelines[CLOUD_TEMPORAL].is_valid()) {
@@ -948,7 +1047,7 @@ struct PhysXSkyAtmosphere3D::GPU {
 					source += String(physx_sky_clouds::NOISE_COMMON) + physx_sky_clouds::NOISE_WEATHER;
 					break;
 				case CLOUD_TRACE:
-					source += String(physx_sky_clouds::CLOUD_COMMON) + physx_sky_clouds::CLOUD_SHAPE + physx_sky_clouds::CLOUD_TRACE;
+					source += String(physx_sky_clouds::CLOUD_COMMON) + physx_sky_clouds::CLOUD_SHAPE + String(physx_sky_clouds::CLOUD_MARCH).replace("@AERIAL_LOOKUP@", physx_sky_clouds::AERIAL_LOOKUP) + physx_sky_clouds::CLOUD_TRACE;
 					break;
 				case CLOUD_SHADOW:
 					source += String(physx_sky_clouds::CLOUD_COMMON) + physx_sky_clouds::CLOUD_SHAPE + physx_sky_clouds::CLOUD_SHADOW;
@@ -1005,6 +1104,7 @@ struct PhysXSkyAtmosphere3D::GPU {
 		make(CLOUD_NOISE_DETAIL, detail_noise, 8, 8, 8);
 		make(CLOUD_NOISE_WEATHER, weather, 64, 64, 1);
 		clouds_failed = false;
+		clouds_ready.set();
 		return true;
 	}
 
@@ -1033,7 +1133,7 @@ struct PhysXSkyAtmosphere3D::GPU {
 		published_clouds.store(clouds.get_id());
 	}
 
-	void trace_clouds(RenderingDevice *p_rd, const CloudBlock &p_params, const Size2i &p_size, bool p_shadows, ObjectID p_node, Vector2 p_probe_uv) {
+	void trace_clouds(RenderingDevice *p_rd, const CloudBlock &p_params, const Size2i &p_size, bool p_shadows, ObjectID p_node) {
 		if (!ensure_clouds(p_rd) || p_size.x <= 0 || p_size.y <= 0) {
 			return;
 		}
@@ -1059,7 +1159,7 @@ struct PhysXSkyAtmosphere3D::GPU {
 			p_rd->compute_list_end();
 			p_rd->free_rid(set);
 		};
-		run(CLOUD_TRACE, { u_params, RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ repeat_sampler, base_noise })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 2, Vector<RID>({ repeat_sampler, detail_noise })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 3, Vector<RID>({ repeat_sampler, weather })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 4, Vector<RID>({ sampler, transmittance })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 5, Vector<RID>({ sampler, sky_view })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 6, trace) });
+		run(CLOUD_TRACE, { u_params, RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ repeat_sampler, base_noise })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 2, Vector<RID>({ repeat_sampler, detail_noise })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 3, Vector<RID>({ repeat_sampler, weather })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 4, Vector<RID>({ sampler, transmittance })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 5, Vector<RID>({ sampler, sky_view })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 6, trace), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 11, Vector<RID>({ sampler, aerial })) });
 		run(CLOUD_TEMPORAL, { u_params, RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ sampler, trace })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 2, Vector<RID>({ sampler, history })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, clouds) });
 		p_rd->texture_copy(clouds, history, Vector3(), Vector3(), Vector3(p_size.x, p_size.y, 1), 0, 0, 0, 0);
 		if (p_shadows) {
@@ -1090,11 +1190,9 @@ struct PhysXSkyAtmosphere3D::GPU {
 				p_rd->compute_list_dispatch(list, SHADOW_SIZE / 8, SHADOW_SIZE / 8, 1);
 				p_rd->compute_list_end();
 				p_rd->free_rid(set);
-				// The camera's own spot (where its way to the sun crosses the layer's bottom), back to the main thread a
-				// frame or two late: it dims the sun light itself.
-				const int px = CLAMP((int)(p_probe_uv.x * SHADOW_SIZE), 0, SHADOW_SIZE - 1);
-				const int py = CLAMP((int)(p_probe_uv.y * SHADOW_SIZE), 0, SHADOW_SIZE - 1);
-				p_rd->texture_copy(shadow_map, shadow_probe, Vector3(px, py, 0), Vector3(), Vector3(1, 1, 1), 0, 0, 0, 0);
+				// The camera's own spot (the map's center: where its way to the light crosses the layer's bottom), back
+				// to the main thread a frame or two late: geometry's shadows fade with it.
+				p_rd->texture_copy(shadow_map, shadow_probe, Vector3(SHADOW_SIZE / 2, SHADOW_SIZE / 2, 0), Vector3(), Vector3(1, 1, 1), 0, 0, 0, 0);
 				p_rd->texture_get_data_async(shadow_probe, 0, callable_mp_static(&PhysXSkyAtmosphere3D::_camera_shadow_read).bind((uint64_t)p_node));
 			}
 		}
@@ -1119,7 +1217,7 @@ struct PhysXSkyAtmosphere3D::GPU {
 				p_rd->free_rid(cloud_shaders[i]);
 			}
 		}
-		for (RID r : { transmittance, multi_scattering, sky_view, params, sampler }) {
+		for (RID r : { transmittance, multi_scattering, sky_view, aerial, params, sampler }) {
 			if (r.is_valid()) {
 				p_rd->free_rid(r);
 			}
@@ -1306,11 +1404,15 @@ PhysXSkyAtmosphere3D::DrivenLight &PhysXSkyAtmosphere3D::_capture(DirectionalLig
 		d.transform = p_light->get_transform();
 		d.color = p_light->get_color();
 		d.energy = p_light->get_param(Light3D::PARAM_ENERGY);
+		d.shadow_opacity = p_light->get_param(Light3D::PARAM_SHADOW_OPACITY);
 		d.visible = p_light->is_visible();
 	} else if (d.set_energy >= 0.0f && (Math::abs(p_light->get_param(Light3D::PARAM_ENERGY) - d.set_energy) > 1e-4f || !p_light->get_color().is_equal_approx(d.set_color))) {
 		// Changed by the user since we last set it: that's the new full-strength energy and tint.
 		d.energy = p_light->get_param(Light3D::PARAM_ENERGY);
 		d.color = p_light->get_color();
+	}
+	if (d.set_shadow_opacity >= 0.0f && Math::abs(p_light->get_param(Light3D::PARAM_SHADOW_OPACITY) - d.set_shadow_opacity) > 1e-4f) {
+		d.shadow_opacity = p_light->get_param(Light3D::PARAM_SHADOW_OPACITY);
 	}
 	return d;
 }
@@ -1322,6 +1424,7 @@ void PhysXSkyAtmosphere3D::_restore_lights() {
 			light->set_transform(d.transform);
 			light->set_color(d.color);
 			light->set_param(Light3D::PARAM_ENERGY, d.energy);
+			light->set_param(Light3D::PARAM_SHADOW_OPACITY, d.shadow_opacity);
 			light->set_visible(d.visible);
 			if (d.aimed) {
 				light->set_physics_interpolation_mode(d.interpolation);
@@ -1357,8 +1460,6 @@ void PhysXSkyAtmosphere3D::_drive_lights(const Vector3 &p_to_sun, const Vector3 
 	const float altitude = p_view_height - planet_radius;
 	// Each light: its own color and energy (or the node's override) tinted and dimmed by the air it shines through,
 	// and switched off (no shadow cost) while it gives nothing.
-	// p_dim (the cloud over the camera) dims the light without ever hiding it: hiding is for a light below the horizon
-	// (no shadow cost), and toggling a light's visibility makes PXTGI rebuild its lights.
 	// Fades out over the last few degrees above the horizon, gone once the disk is below it, instead of switching off
 	// at full strength.
 	auto horizon_fade = [](const Vector3 &p_toward) {
@@ -1366,7 +1467,7 @@ void PhysXSkyAtmosphere3D::_drive_lights(const Vector3 &p_to_sun, const Vector3 
 		return f * f * (3.0f - 2.0f * f);
 	};
 	// Returns the light's clear-sky energy.
-	auto drive = [&](DirectionalLight3D *p_light, int p_slot, const Vector3 &p_toward, float p_energy, float p_scale, const Color &p_tint, float p_dim) -> float {
+	auto drive = [&](DirectionalLight3D *p_light, int p_slot, const Vector3 &p_toward, float p_energy, float p_scale, const Color &p_tint, float p_shadow) -> float {
 		if (p_light == nullptr) {
 			return 0.0f;
 		}
@@ -1380,23 +1481,28 @@ void PhysXSkyAtmosphere3D::_drive_lights(const Vector3 &p_to_sun, const Vector3 
 			p_light->set_color(color);
 		}
 		const float energy = (p_energy >= 0.0f ? p_energy : d.energy) * p_scale * peak * horizon_fade(p_toward);
-		p_light->set_param(Light3D::PARAM_ENERGY, energy * p_dim);
+		p_light->set_param(Light3D::PARAM_ENERGY, energy);
 		clear_sky_energy[p_light->get_instance_id()] = energy;
 		p_light->set_visible(d.visible && energy > 1e-4f);
-		d.set_energy = energy * p_dim;
+		d.set_energy = energy;
 		d.set_color = color;
+		d.set_shadow_opacity = d.shadow_opacity * p_shadow;
+		p_light->set_param(Light3D::PARAM_SHADOW_OPACITY, d.set_shadow_opacity);
 		return energy;
 	};
-	// Under a cloud at the camera, the key light (sun by day, moon by night) is dimmed (geometry's shadows fade with
-	// it); the shadow pass handles what's more shadowed elsewhere.
-	float cloud = 1.0f;
-	float moon_cloud = 1.0f;
+	// Geometry's own shadows under the cloud over the camera: a cloud that takes the light's direct light leaves less
+	// for geometry to block, so they fade (by their opacity: the light itself stays as bright) to where the cloud
+	// shadow pass darkens the ground around them. The light's shadows only reach a short way from the camera, well
+	// inside one cloud's shadow.
+	float sun_shadow = 1.0f;
+	float moon_shadow = 1.0f;
 	if (cloud_shadows && volumetric_clouds) {
-		const float depth = Math::exp(-camera_cloud_depth.load());
-		cloud = Math::lerp(1.0f, depth, cloud_shadow_strength * _cloud_shadow_fade(p_to_sun, p_to_moon, false));
-		moon_cloud = Math::lerp(1.0f, depth, cloud_shadow_strength * _cloud_shadow_fade(p_to_sun, p_to_moon, true));
+		const float above = CLAMP(1.0f - (camera_altitude_km - cloud_altitude) / MAX(cloud_thickness, 1e-3f), 0.0f, 1.0f);
+		const float t = Math::exp(-camera_cloud_depth.load() * above);
+		sun_shadow = Math::lerp(1.0f, t, cloud_shadow_strength * _cloud_shadow_fade(p_to_sun, p_to_moon, false));
+		moon_shadow = Math::lerp(1.0f, t, cloud_shadow_strength * _cloud_shadow_fade(p_to_sun, p_to_moon, true));
 	}
-	const float sun_light = drive(_get_sun(), 0, p_to_sun, sun_energy, 1.0f, Color(1, 1, 1), cloud);
+	const float sun_light = drive(_get_sun(), 0, p_to_sun, sun_energy, 1.0f, Color(1, 1, 1), sun_shadow);
 	if (DirectionalLight3D *moon = _get_moon()) {
 		// Lit fraction of the disk from the sun-moon angle. It takes over from the sun by brightness: it comes in as the
 		// sun's light falls below twice its own, and is full once the sun is no brighter (a daytime moon stays off).
@@ -1404,7 +1510,7 @@ void PhysXSkyAtmosphere3D::_drive_lights(const Vector3 &p_to_sun, const Vector3 
 		const Color t = get_sun_transmittance(p_to_moon, altitude);
 		const float moon_light = moon_energy * lit * MAX(MAX(t.r, t.g), t.b) * horizon_fade(p_to_moon);
 		const float night = moon_light > 1e-5f ? CLAMP((2.0f * moon_light - sun_light) / moon_light, 0.0f, 1.0f) : 0.0f;
-		drive(moon, 1, p_to_moon, moon_energy, lit * night, moon_tint, moon_cloud);
+		drive(moon, 1, p_to_moon, moon_energy, lit * night, moon_tint, moon_shadow);
 		// What light shafts (and the lens effects' choice of set) measure the moon by: its light, or what its disk is drawn
 		// as when that's brighter. The disk never goes below a visible minimum, so a very dim moon light would otherwise
 		// set the shafts' threshold far under the disk and its glow, and they'd bloom half the sky.
@@ -1499,7 +1605,7 @@ void PhysXSkyAtmosphere3D::_update(bool p_force) {
 	put_vec4(p, 5, ground_albedo.r, ground_albedo.g, ground_albedo.b, 0);
 	put_vec4(p, 6, to_sun.x, to_sun.y, to_sun.z, 0);
 	put_vec4(p, 7, TRANSMITTANCE_W, TRANSMITTANCE_H, SKY_VIEW_W, SKY_VIEW_H);
-	put_vec4(p, 8, MULTI_SCATTERING_SIZE, 0, 0, 0);
+	put_vec4(p, 8, MULTI_SCATTERING_SIZE, AERIAL_DEPTH_KM, 0, 0);
 	GPU *g = gpu;
 	godot_physx_run_on_render_thread([g, p, tables]() {
 		RenderingDevice *rd = RenderingServer::get_singleton()->get_rendering_device();
@@ -1602,6 +1708,50 @@ void PhysXSkyAtmosphere3D::set_cloud_type(CloudType p_type) {
 	_mark_dirty();
 }
 
+void PhysXSkyAtmosphere3D::_uninstall_scene_clouds() {
+	if (scene_effect.is_valid() && scene_world.is_valid()) {
+		PhysXCompositorEffects::uninstall(scene_world, scene_effect);
+	}
+	scene_world = ObjectID();
+}
+
+void PhysXSkyAtmosphere3D::_uninstall_aerial() {
+	if (aerial_effect.is_valid() && aerial_world.is_valid()) {
+		PhysXCompositorEffects::uninstall(aerial_world, aerial_effect);
+	}
+	aerial_world = ObjectID();
+}
+
+// The aerial perspective on geometry, with or without clouds (the atmosphere's own, as Unreal's sky atmosphere).
+void PhysXSkyAtmosphere3D::_update_aerial() {
+	if (aerial_perspective_distance_scale <= 0.0f || !is_inside_tree() || !gpu->ready.is_set()) {
+		_uninstall_aerial();
+		return;
+	}
+	Camera3D *cam = _view_camera();
+	World3D *world = get_world_3d().ptr();
+	if (cam == nullptr || world == nullptr) {
+		return;
+	}
+	if (aerial_effect.is_null()) {
+		aerial_effect.instantiate();
+	}
+	PhysXAerialPerspectiveEffect::Params ap;
+	ap.aerial = gpu->aerial;
+	ap.origin = get_global_position();
+	ap.planet_radius = planet_radius;
+	ap.depth_km = AERIAL_DEPTH_KM;
+	ap.start_km = aerial_perspective_start_depth;
+	ap.distance_scale = aerial_perspective_distance_scale;
+	ap.sky_intensity = sky_intensity;
+	// The night sky's glow, as the sky and the clouds add it.
+	const float night = CLAMP((-0.035f - last_sun.y) / 0.17f, 0.0f, 1.0f);
+	ap.night = night_sky_color * night;
+	aerial_effect->set_params(ap);
+	PhysXCompositorEffects::install(world, cam, aerial_effect, PhysXCompositorEffects::ORDER_AERIAL);
+	aerial_world = world->get_instance_id();
+}
+
 void PhysXSkyAtmosphere3D::_uninstall_shadows() {
 	if (shadow_effect.is_valid() && shadow_world.is_valid()) {
 		PhysXCompositorEffects::uninstall(shadow_world, shadow_effect);
@@ -1627,9 +1777,13 @@ Camera3D *PhysXSkyAtmosphere3D::_view_camera(Viewport **r_viewport) const {
 	return vp != nullptr ? vp->get_camera_3d() : nullptr;
 }
 
+// The farthest the clouds are marched along a ray (km): beyond it they're under the haze.
+constexpr float CLOUD_MAX_MARCH = 80.0f;
+
 void PhysXSkyAtmosphere3D::_update_clouds() {
 	if (!volumetric_clouds || !is_inside_tree()) {
 		_uninstall_shadows();
+		_uninstall_scene_clouds();
 		return;
 	}
 	Viewport *vp = nullptr;
@@ -1654,6 +1808,11 @@ void PhysXSkyAtmosphere3D::_update_clouds() {
 	const Basis cam_basis = cam->get_global_transform().basis.orthonormalized();
 	const Projection vp_matrix = proj * Projection(Transform3D(cam_basis.inverse(), Vector3()));
 	const Size2i size = Size2i(MAX(1, (int)(view_size.x * volumetric_resolution * 1.25f)), MAX(1, (int)(view_size.y * volumetric_resolution * 1.25f)));
+	if (cloud_depth_aware != last_depth_aware) {
+		// The scene pass's history is stale when it starts again.
+		last_depth_aware = cloud_depth_aware;
+		scene_epoch++;
+	}
 	if (size != last_cloud_size) {
 		cloud_frame = 0; // a new texture: no history
 		last_cloud_size = size;
@@ -1667,7 +1826,7 @@ void PhysXSkyAtmosphere3D::_update_clouds() {
 	put_mat4(b, 0, vp_matrix.inverse());
 	put_mat4(b, 16, cloud_frame > 0 ? last_cloud_vp : vp_matrix);
 	put_vec4(b, 8, rel.x * 0.001f, planet_radius + MAX((float)rel.y * 0.001f, 0.001f), rel.z * 0.001f, (float)cloud_frame);
-	put_vec4(b, 9, bottom, bottom + cloud_thickness, planet_radius, 80.0f);
+	put_vec4(b, 9, bottom, bottom + cloud_thickness, planet_radius, CLOUD_MAX_MARCH);
 	// Extinction of the densest cloud, per km: opaque enough that a cloud's body hides what's behind it (cirrus,
 	// stars, the moon), soft at its edges.
 	put_vec4(b, 10, cloud_coverage, cloud_density * 19.0f, cloud_scale * 10.0f, MAX(cloud_thickness * 2.5f, 0.5f) * cloud_shape_scale);
@@ -1691,10 +1850,10 @@ void PhysXSkyAtmosphere3D::_update_clouds() {
 	}
 	put_vec4(b, 12, key.x, key.y, key.z, key_strength);
 	put_vec4(b, 21, key_color.r, key_color.g, key_color.b, 0);
-	put_vec4(b, 13, MIN(cloud_thickness, 3.0f), 4.0f / MAX(sky_intensity, 0.01f), 1.0f, cloud_fade_distance * 1.5f);
+	put_vec4(b, 13, MIN(cloud_thickness, 3.0f), 4.0f / MAX(sky_intensity, 0.01f), 1.0f, aerial_perspective_distance_scale);
 	put_vec4(b, 14, night_sky_color.r * night, night_sky_color.g * night, night_sky_color.b * night, 0);
 	put_vec4(b, 15, size.x, size.y, SKY_VIEW_W, SKY_VIEW_H);
-	put_vec4(b, 16, planet_radius, planet_radius + atmosphere_height, 0, 0);
+	put_vec4(b, 16, planet_radius, planet_radius + atmosphere_height, AERIAL_DEPTH_KM, aerial_perspective_start_depth);
 	put_vec4(b, 17, cloud_color.r, cloud_color.g, cloud_color.b, 0);
 	constexpr float SHADOW_HALF_EXTENT = 10.0f; // km: a 20 km square, ~40 m per texel
 	// The map is centered where the camera's way to the key light crosses the layer's bottom, not over the camera:
@@ -1705,19 +1864,17 @@ void PhysXSkyAtmosphere3D::_update_clouds() {
 	const Vector2 shadow_off = Vector2(key_c.x, key_c.z) / key_c.y * MAX(up_km, 0.0f);
 	put_vec4(b, 18, SHADOW_HALF_EXTENT, shadow_off.x, shadow_off.y, 0);
 	put_vec4(b, 19, cloud_bottom_softness, cloud_top_roundness, cloud_anvil, cloud_erosion);
-	put_vec4(b, 20, cloud_stretch, cloud_bottom_density, 0, 0);
+	put_vec4(b, 20, cloud_stretch, cloud_bottom_density, cloud_multiple_scattering, 0);
 	last_cloud_vp = vp_matrix;
 	cloud_frame++;
 
 	GPU *g = gpu;
 	const bool shadows = cloud_shadows;
 	const ObjectID id = get_instance_id();
-	// The texel the camera looks up: its way to the key light, where it crosses the layer's bottom: the map's center.
-	const Vector2 probe_uv(0.5f, 0.5f);
-	godot_physx_run_on_render_thread([g, b, size, shadows, id, probe_uv]() {
+	godot_physx_run_on_render_thread([g, b, size, shadows, id]() {
 		RenderingDevice *rd = RenderingServer::get_singleton()->get_rendering_device();
 		if (rd != nullptr) {
-			g->trace_clouds(rd, b, size, shadows, id, probe_uv);
+			g->trace_clouds(rd, b, size, shadows, id);
 		}
 	});
 	if (cloud_shadows) {
@@ -1730,21 +1887,53 @@ void PhysXSkyAtmosphere3D::_update_clouds() {
 		sp.center_km = Vector2(rel.x, rel.z) * 0.001f + shadow_off;
 		sp.half_extent_km = SHADOW_HALF_EXTENT;
 		sp.bottom_km = cloud_altitude;
+		sp.thickness_km = cloud_thickness;
 		sp.to_sun = key; // the shadows fall from the key light: the sun, or the moon by night
 		// Fades out as the light sets (its light is gone, and the shadow would stretch to the horizon).
-		// The pass darkens the whole color (ambient light too), so less than the light itself is dimmed by.
+		// As the light is dimmed (the pass works out how much of each pixel that light is).
 		const bool moon_key = to_sun.y < -0.06f;
-		sp.strength = 0.6f * cloud_shadow_strength * MAX(_cloud_shadow_fade(to_sun, last_moon, false), moon_key ? _cloud_shadow_fade(to_sun, last_moon, true) : 0.0f);
-		sp.camera_transmittance = Math::exp(-camera_cloud_depth.load());
+		sp.strength = cloud_shadow_strength * MAX(_cloud_shadow_fade(to_sun, last_moon, false), moon_key ? _cloud_shadow_fade(to_sun, last_moon, true) : 0.0f);
 		shadow_effect->set_params(sp);
+		// Geometry's shadows under the cloud at the camera, every frame (the clouds drift).
+		camera_altitude_km = (float)rel.y * 0.001f;
+		_drive_lights(last_sun, last_moon, last_view_height);
 		if (World3D *world = get_world_3d().ptr()) {
 			PhysXCompositorEffects::install(world, cam, shadow_effect, PhysXCompositorEffects::ORDER_CLOUD_SHADOW);
 			shadow_world = world->get_instance_id();
 		}
-		// The sun light under the cloud at the camera, every frame (the clouds drift).
-		_drive_lights(last_sun, last_moon, last_view_height);
 	} else {
 		_uninstall_shadows();
+	}
+	if (cloud_depth_aware && gpu->clouds_ready.is_set()) {
+		if (scene_effect.is_null()) {
+			scene_effect.instantiate();
+		}
+		PhysXCloudSceneEffect::Params cp;
+		cp.cloud_params = gpu->cloud_params;
+		cp.base_noise = gpu->base_noise;
+		cp.detail_noise = gpu->detail_noise;
+		cp.weather = gpu->weather;
+		cp.transmittance = gpu->transmittance;
+		cp.sky_view = gpu->sky_view;
+		cp.aerial = gpu->aerial;
+		cp.origin = get_global_position();
+		cp.sky_intensity = sky_intensity;
+		cp.resolution = volumetric_resolution;
+		cp.ground_radius = planet_radius;
+		cp.layer_bottom = bottom;
+		cp.layer_top = bottom + cloud_thickness;
+		cp.max_march = CLOUD_MAX_MARCH;
+		cp.epoch = scene_epoch;
+		cp.sky_clouds = RID::from_uint64(gpu->published_clouds.load());
+		cp.sky_clouds_vp = vp_matrix;
+		cp.enabled = true;
+		scene_effect->set_params(cp);
+		if (World3D *world = get_world_3d().ptr()) {
+			PhysXCompositorEffects::install(world, cam, scene_effect, PhysXCompositorEffects::ORDER_CLOUDS);
+			scene_world = world->get_instance_id();
+		}
+	} else {
+		_uninstall_scene_clouds();
 	}
 	const uint64_t published = gpu->published_clouds.load();
 	if (published != 0 && clouds_texture->get_texture_rd_rid().get_id() != published) {
@@ -1763,6 +1952,8 @@ void PhysXSkyAtmosphere3D::_notification(int p_what) {
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
 			_uninstall_shadows();
+			_uninstall_scene_clouds();
+			_uninstall_aerial();
 			_restore_lights();
 			_release_environment();
 			set_process_internal(false);
@@ -1785,6 +1976,7 @@ void PhysXSkyAtmosphere3D::_notification(int p_what) {
 				material->set_shader_parameter("revision", (int)(++revision & 0x7fffffff));
 			}
 			_update(false);
+			_update_aerial();
 			_update_clouds();
 		} break;
 	}
@@ -1854,18 +2046,30 @@ SKY_SETTER(float, cloud_scale, MAX(p_value, 0.01f))
 SKY_SETTER(float, cloud_opacity, CLAMP(p_value, 0.0f, 1.0f))
 SKY_SETTER(const Vector2 &, wind, p_value)
 SKY_SETTER(float, cloud_fade_distance, MAX(p_value, 0.1f))
+SKY_SETTER(float, aerial_perspective_distance_scale, MAX(p_value, 0.0f))
+SKY_SETTER(float, aerial_perspective_start_depth, MAX(p_value, 0.0f))
 SKY_SETTER(const Color &, cloud_color, p_value)
-SKY_SETTER(bool, volumetric_clouds, p_value)
+void PhysXSkyAtmosphere3D::set_volumetric_clouds(bool p_value) {
+	volumetric_clouds = p_value;
+	_mark_dirty();
+	notify_property_list_changed(); // the settings it enables show or hide
+}
 SKY_SETTER(float, cloud_thickness, CLAMP(p_value, 0.1f, 15.0f))
 SKY_SETTER(float, cloud_density, MAX(p_value, 0.0f))
 SKY_SETTER(float, volumetric_resolution, CLAMP(p_value, 0.125f, 1.0f))
-SKY_SETTER(bool, cloud_shadows, p_value)
+void PhysXSkyAtmosphere3D::set_cloud_shadows(bool p_value) {
+	cloud_shadows = p_value;
+	_mark_dirty();
+	notify_property_list_changed(); // the settings it enables show or hide
+}
+SKY_SETTER(bool, cloud_depth_aware, p_value)
 SKY_SETTER(float, cloud_bottom_softness, CLAMP(p_value, 0.001f, 1.0f))
 SKY_SETTER(float, cloud_top_roundness, CLAMP(p_value, 0.0f, 0.999f))
 SKY_SETTER(float, cloud_anvil, CLAMP(p_value, 0.0f, 1.0f))
 SKY_SETTER(float, cloud_erosion, CLAMP(p_value, 0.0f, 1.0f))
 SKY_SETTER(float, cloud_stretch, CLAMP(p_value, 1.0f, 20.0f))
 SKY_SETTER(float, cloud_bottom_density, CLAMP(p_value, 0.0f, 1.0f))
+SKY_SETTER(float, cloud_multiple_scattering, CLAMP(p_value, 0.0f, 1.0f))
 SKY_SETTER(float, cloud_shape_scale, CLAMP(p_value, 0.1f, 10.0f))
 SKY_SETTER(CirrusType, cirrus_type, p_value)
 SKY_SETTER(float, cirrus_coverage, CLAMP(p_value, 0.0f, 1.0f))
@@ -1908,6 +2112,42 @@ void PhysXSkyAtmosphere3D::set_environment_path(const NodePath &p_path) {
 	environment_path = p_path;
 	_mark_dirty();
 	update_configuration_warnings();
+}
+
+// The volumetric clouds' settings show only while they are on, the shadow strength only with the cloud shadows (as
+// Environment hides an effect's settings while it's off). Hidden settings keep their values.
+void PhysXSkyAtmosphere3D::_validate_property(PropertyInfo &p_property) const {
+	static const char *volumetric_only[] = {
+		"cloud_thickness",
+		"cloud_density",
+		"cloud_multiple_scattering",
+		"volumetric_resolution",
+		"cloud_depth_aware",
+		"cloud_shadows",
+		"cloud_shadow_strength",
+		"cloud_bottom_softness",
+		"cloud_top_roundness",
+		"cloud_anvil",
+		"cloud_erosion",
+		"cloud_stretch",
+		"cloud_bottom_density",
+		"cloud_shape_scale",
+	};
+	bool hide = false;
+	if (!volumetric_clouds) {
+		for (const char *name : volumetric_only) {
+			if (p_property.name == name) {
+				hide = true;
+				break;
+			}
+		}
+	}
+	if (!cloud_shadows && p_property.name == "cloud_shadow_strength") {
+		hide = true;
+	}
+	if (hide) {
+		p_property.usage = PROPERTY_USAGE_NO_EDITOR;
+	}
 }
 
 void PhysXSkyAtmosphere3D::_bind_methods() {
@@ -2002,6 +2242,10 @@ void PhysXSkyAtmosphere3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_cloud_opacity"), &PhysXSkyAtmosphere3D::get_cloud_opacity);
 	ClassDB::bind_method(D_METHOD("set_wind", "wind"), &PhysXSkyAtmosphere3D::set_wind);
 	ClassDB::bind_method(D_METHOD("get_wind"), &PhysXSkyAtmosphere3D::get_wind);
+	ClassDB::bind_method(D_METHOD("set_aerial_perspective_distance_scale", "scale"), &PhysXSkyAtmosphere3D::set_aerial_perspective_distance_scale);
+	ClassDB::bind_method(D_METHOD("get_aerial_perspective_distance_scale"), &PhysXSkyAtmosphere3D::get_aerial_perspective_distance_scale);
+	ClassDB::bind_method(D_METHOD("set_aerial_perspective_start_depth", "km"), &PhysXSkyAtmosphere3D::set_aerial_perspective_start_depth);
+	ClassDB::bind_method(D_METHOD("get_aerial_perspective_start_depth"), &PhysXSkyAtmosphere3D::get_aerial_perspective_start_depth);
 	ClassDB::bind_method(D_METHOD("set_cloud_fade_distance", "km"), &PhysXSkyAtmosphere3D::set_cloud_fade_distance);
 	ClassDB::bind_method(D_METHOD("get_cloud_fade_distance"), &PhysXSkyAtmosphere3D::get_cloud_fade_distance);
 	ClassDB::bind_method(D_METHOD("set_cloud_color", "color"), &PhysXSkyAtmosphere3D::set_cloud_color);
@@ -2056,8 +2300,12 @@ void PhysXSkyAtmosphere3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_cloud_shadows"), &PhysXSkyAtmosphere3D::is_cloud_shadows);
 	ClassDB::bind_method(D_METHOD("set_cloud_shadow_strength", "strength"), &PhysXSkyAtmosphere3D::set_cloud_shadow_strength);
 	ClassDB::bind_method(D_METHOD("get_cloud_shadow_strength"), &PhysXSkyAtmosphere3D::get_cloud_shadow_strength);
+	ClassDB::bind_method(D_METHOD("set_cloud_multiple_scattering", "amount"), &PhysXSkyAtmosphere3D::set_cloud_multiple_scattering);
+	ClassDB::bind_method(D_METHOD("get_cloud_multiple_scattering"), &PhysXSkyAtmosphere3D::get_cloud_multiple_scattering);
 	ClassDB::bind_method(D_METHOD("set_volumetric_resolution", "scale"), &PhysXSkyAtmosphere3D::set_volumetric_resolution);
 	ClassDB::bind_method(D_METHOD("get_volumetric_resolution"), &PhysXSkyAtmosphere3D::get_volumetric_resolution);
+	ClassDB::bind_method(D_METHOD("set_cloud_depth_aware", "enable"), &PhysXSkyAtmosphere3D::set_cloud_depth_aware);
+	ClassDB::bind_method(D_METHOD("is_cloud_depth_aware"), &PhysXSkyAtmosphere3D::is_cloud_depth_aware);
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "sun", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "DirectionalLight3D"), "set_sun_path", "get_sun_path");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "environment", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "WorldEnvironment"), "set_environment_path", "get_environment_path");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "drive_sun_color"), "set_drive_sun_color", "is_driving_sun_color");
@@ -2095,9 +2343,13 @@ void PhysXSkyAtmosphere3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "wind", PROPERTY_HINT_NONE, "suffix:m/s"), "set_wind", "get_wind");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cloud_fade_distance", PROPERTY_HINT_RANGE, "1,200,0.1,or_greater,suffix:km"), "set_cloud_fade_distance", "get_cloud_fade_distance");
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "cloud_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_cloud_color", "get_cloud_color");
+	ADD_SUBGROUP("Volumetric", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "volumetric_clouds"), "set_volumetric_clouds", "is_volumetric_clouds");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cloud_thickness", PROPERTY_HINT_RANGE, "0.1,15,0.01,suffix:km"), "set_cloud_thickness", "get_cloud_thickness");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cloud_density", PROPERTY_HINT_RANGE, "0,4,0.01,or_greater"), "set_cloud_density", "get_cloud_density");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cloud_multiple_scattering", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_cloud_multiple_scattering", "get_cloud_multiple_scattering");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "volumetric_resolution", PROPERTY_HINT_RANGE, "0.125,1,0.005"), "set_volumetric_resolution", "get_volumetric_resolution");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "cloud_depth_aware"), "set_cloud_depth_aware", "is_cloud_depth_aware");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "cloud_shadows"), "set_cloud_shadows", "is_cloud_shadows");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cloud_shadow_strength", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_cloud_shadow_strength", "get_cloud_shadow_strength");
 	ADD_SUBGROUP("Shape", "");
@@ -2115,8 +2367,9 @@ void PhysXSkyAtmosphere3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cirrus_scale", PROPERTY_HINT_RANGE, "0.1,10,0.01"), "set_cirrus_scale", "get_cirrus_scale");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cirrus_halo", PROPERTY_HINT_RANGE, "0,4,0.01"), "set_cirrus_halo", "get_cirrus_halo");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cirrus_altitude", PROPERTY_HINT_RANGE, "1,20,0.1,suffix:km"), "set_cirrus_altitude", "get_cirrus_altitude");
-	ADD_SUBGROUP("", "");
-	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "volumetric_resolution", PROPERTY_HINT_RANGE, "0.125,1,0.005"), "set_volumetric_resolution", "get_volumetric_resolution");
+	ADD_GROUP("Aerial Perspective", "aerial_perspective_");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "aerial_perspective_distance_scale", PROPERTY_HINT_RANGE, "0,3,0.01,or_greater"), "set_aerial_perspective_distance_scale", "get_aerial_perspective_distance_scale");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "aerial_perspective_start_depth", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater,suffix:km"), "set_aerial_perspective_start_depth", "get_aerial_perspective_start_depth");
 	ADD_GROUP("Planet", "");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "planet_radius", PROPERTY_HINT_RANGE, "1,100000,1,or_greater,suffix:km"), "set_planet_radius", "get_planet_radius");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "atmosphere_height", PROPERTY_HINT_RANGE, "1,1000,0.1,or_greater,suffix:km"), "set_atmosphere_height", "get_atmosphere_height");

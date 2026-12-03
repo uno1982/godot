@@ -57,7 +57,11 @@ public:
 		ORDER_LENS_DIRT = 4, // last: the shafts and the flare light it too
 		ORDER_GI = 5, // before the opaque pass: its place among the others is moot
 		ORDER_GROOM = 6, // before the transparent pass, as the fluid, and independent of it
-		ORDER_CLOUD_SHADOW = -1, // after the transparent pass, first: Flow's gas and the shafts go over the shaded frame
+		// The sky's passes over opaque geometry, before the transparent pass and the fluid: the cloud shadows darken the
+		// surfaces, the aerial perspective sinks them into the air, the volumetric clouds go in front of both.
+		ORDER_CLOUD_SHADOW = -3,
+		ORDER_AERIAL = -2,
+		ORDER_CLOUDS = -1,
 	};
 
 	// Every frame (cheap when nothing changed): the world's compositor, and the

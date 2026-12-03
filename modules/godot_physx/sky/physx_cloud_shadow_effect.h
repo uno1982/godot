@@ -37,10 +37,11 @@
 
 class RenderData;
 
-// PhysXSkyAtmosphere3D's cloud shadows on the scene: after the transparent pass, each pixel's world position (from
+// PhysXSkyAtmosphere3D's cloud shadows on the scene: before the transparent pass, each pixel's world position (from
 // depth) looks up the cloud shadow map where its way to the sun crosses the cloud layer's bottom, and the frame is
-// darkened there (a blended fullscreen triangle: the Mobile renderer's color buffer can't be a storage image). One
-// view at a time on its own slice, as the light shafts.
+// darkened there by how much of the sun's light the cloud takes, wherever the camera is (a blended fullscreen
+// triangle: the Mobile renderer's color buffer can't be a storage image). One view at a time on its own slice, as
+// the light shafts.
 class PhysXCloudShadowEffect : public CompositorEffect {
 	GDCLASS(PhysXCloudShadowEffect, CompositorEffect);
 
@@ -51,9 +52,9 @@ public:
 		Vector2 center_km; // the shadow map's center, km from the origin over x and z
 		float half_extent_km = 10.0f;
 		float bottom_km = 2.0f; // the cloud layer's bottom above sea level
+		float thickness_km = 1.5f;
 		Vector3 to_sun = Vector3(0, 1, 0);
 		float strength = 0.0f; // 0: nothing drawn
-		float camera_transmittance = 1.0f; // the clouds' at the camera: the sun light is already dimmed by it
 	};
 	void set_params(const Params &p_params);
 

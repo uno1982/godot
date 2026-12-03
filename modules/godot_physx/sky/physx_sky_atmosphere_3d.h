@@ -38,6 +38,8 @@
 
 #include <atomic>
 
+class PhysXAerialPerspectiveEffect;
+class PhysXCloudSceneEffect;
 class PhysXCloudShadowEffect;
 
 class DirectionalLight3D;
@@ -99,6 +101,9 @@ private:
 	float ozone_scale = 0.001881f; // 1/km
 	Color ground_albedo = Color(0.4f, 0.4f, 0.4f);
 	float multi_scattering = 1.0f;
+	// The air between the viewer and what it sees (Unreal's aerial perspective): geometry and the clouds sink into it.
+	float aerial_perspective_distance_scale = 1.0f; // 0: none
+	float aerial_perspective_start_depth = 0.1f; // km
 
 	float sky_intensity = 4.0f; // physically the sky is a few % of the sunlit ground; this reads as Godot's default look
 	float sun_disk_size = 0.545f; // degrees, apparent diameter
@@ -152,6 +157,7 @@ private:
 	float cloud_erosion = 0.35f;
 	float cloud_stretch = 1.0f;
 	float cloud_bottom_density = 0.0f;
+	float cloud_multiple_scattering = 0.25f; // light scattered more than once inside the clouds (octaves)
 	float cloud_shape_scale = 1.0f;
 	CirrusType cirrus_type = CIRRUS_TYPE_CIRRUS;
 	float cirrus_coverage = 0.0f;
@@ -159,14 +165,26 @@ private:
 	float cirrus_opacity = 1.0f;
 	float cirrus_scale = 1.0f;
 	float cirrus_halo = 1.0f;
-	float cloud_shadow_strength = 1.0f;
+	float cloud_shadow_strength = 0.65f;
+	// The clouds' optical depth toward the key light over the camera (read back from the shadow map a frame or two
+	// late) and the camera's height above sea level (km): geometry's own shadows fade with the cloud over the camera.
+	std::atomic<float> camera_cloud_depth{ 0.0f };
+	float camera_altitude_km = 0.0f;
 	Ref<PhysXCloudShadowEffect> shadow_effect;
 	ObjectID shadow_world; // where the shadow effect is installed
-	std::atomic<float> camera_cloud_depth{ 0.0f }; // the clouds' optical depth toward the sun above the camera (read back)
+	bool cloud_depth_aware = false;
+	bool last_depth_aware = false; // what the cloud histories were made with
+	uint32_t scene_epoch = 0; // bumped when the scene pass starts again: its history is stale
+	Ref<PhysXCloudSceneEffect> scene_effect;
+	ObjectID scene_world; // where the scene effect is installed
+	void _uninstall_scene_clouds();
 	void _uninstall_shadows();
+	Ref<PhysXAerialPerspectiveEffect> aerial_effect;
+	ObjectID aerial_world; // where the aerial perspective effect is installed
+	void _update_aerial();
+	void _uninstall_aerial();
 
 public:
-	static void _camera_shadow_read(const PackedByteArray &p_data, uint64_t p_node);
 	// A light's energy before the cloud over the camera dims it (what PhysXLightShafts3D measures the sky against),
 	// or its own energy when no sky dims it. Main thread.
 	static float get_clear_sky_energy(const Light3D *p_light);
@@ -197,11 +215,13 @@ private:
 		Transform3D transform;
 		Color color = Color(1, 1, 1);
 		float energy = 1.0f;
+		float shadow_opacity = 1.0f;
 		bool visible = true;
 		bool aimed = false; // its direction driven: physics interpolation switched off
 		Node::PhysicsInterpolationMode interpolation = Node::PHYSICS_INTERPOLATION_MODE_INHERIT;
 		Color set_color;
 		float set_energy = -1.0f;
+		float set_shadow_opacity = -1.0f;
 	};
 	DrivenLight driven[2]; // sun, moon
 	DrivenLight &_capture(DirectionalLight3D *p_light, int p_slot);
@@ -219,6 +239,8 @@ private:
 
 protected:
 	void _notification(int p_what);
+	static void _camera_shadow_read(const PackedByteArray &p_data, uint64_t p_node);
+	void _validate_property(PropertyInfo &p_property) const;
 	static void _bind_methods();
 
 public:
@@ -261,6 +283,10 @@ public:
 	Color get_ground_albedo() const { return ground_albedo; }
 	void set_multi_scattering(float p_factor);
 	float get_multi_scattering() const { return multi_scattering; }
+	void set_aerial_perspective_distance_scale(float p_scale);
+	float get_aerial_perspective_distance_scale() const { return aerial_perspective_distance_scale; }
+	void set_aerial_perspective_start_depth(float p_km);
+	float get_aerial_perspective_start_depth() const { return aerial_perspective_start_depth; }
 
 	void set_sky_intensity(float p_intensity);
 	float get_sky_intensity() const { return sky_intensity; }
@@ -340,6 +366,8 @@ public:
 	float get_cloud_stretch() const { return cloud_stretch; }
 	void set_cloud_bottom_density(float p_v);
 	float get_cloud_bottom_density() const { return cloud_bottom_density; }
+	void set_cloud_multiple_scattering(float p_v);
+	float get_cloud_multiple_scattering() const { return cloud_multiple_scattering; }
 	void set_cloud_shape_scale(float p_v);
 	float get_cloud_shape_scale() const { return cloud_shape_scale; }
 	void set_cirrus_type(CirrusType p_type);
@@ -360,6 +388,8 @@ public:
 	float get_cloud_shadow_strength() const { return cloud_shadow_strength; }
 	void set_volumetric_resolution(float p_scale);
 	float get_volumetric_resolution() const { return volumetric_resolution; }
+	void set_cloud_depth_aware(bool p_enable);
+	bool is_cloud_depth_aware() const { return cloud_depth_aware; }
 
 	// Where the sun is (toward it): the sun light's direction, or with drive_sun_direction the time of day's.
 	Vector3 get_sun_direction() const;

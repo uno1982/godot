@@ -131,9 +131,16 @@ void main() {
 	float change = max(diff.r, max(diff.g, diff.b)) / max(lum, 0.05);
 	imageStore(gas_dst, px, vec4(smoothstep(0.03, 0.25, change)));
 	vec3 bright = c * (clamp(lum - p.bloom.a, 0.0, p.misc.z) / lum);
-	// Only the light near the sun streams, and not from the screen's very
-	// edges (it would smear in as if from off screen).
-	float edge = clamp(64.0 * uv.x * (1.0 - uv.x) * uv.y * (1.0 - uv.y), 0.0, 1.0);
+	// Only the light near the sun streams. With the sun off screen, not from
+	// the screen's very edges either: the blur toward it reads past the frame,
+	// which cuts the light off there, and it would smear in as a straight-sided
+	// streak. With the sun on screen the blur never leaves the frame (it stops
+	// at the sun) and light at an edge streams outward, off it: no fade, or the
+	// sun's own glow went out whenever the sun neared an edge, though nothing
+	// was in front of it.
+	vec2 e = smoothstep(vec2(0.0), vec2(0.03), uv) * smoothstep(vec2(0.0), vec2(0.03), 1.0 - uv);
+	vec2 off = max(max(-p.sun.xy, p.sun.xy - 1.0), vec2(0.0));
+	float edge = mix(1.0, e.x * e.y, clamp(max(off.x, off.y) * 20.0, 0.0, 1.0));
 	imageStore(dst, px, vec4(bright * open * near_sun(uv) * edge, open));
 }
 )",
@@ -157,7 +164,12 @@ void main() {
 	vec2 step_uv = dist > 1e-5 ? to_sun / dist * min(p.misc.y, dist) / float(@SAMPLES@) : vec2(0.0);
 	vec4 sum = vec4(0.0);
 	for (int i = 0; i < @SAMPLES@; i++) {
-		sum += texture(src, uv + step_uv * float(i));
+		// Past the frame (toward a sun off screen): no light, and open (nothing
+		// known to block it). The sampler would repeat the edge's pixels there:
+		// a straight-sided streak along it.
+		vec2 q = uv + step_uv * float(i);
+		bool inside = all(greaterThanEqual(q, vec2(0.0))) && all(lessThanEqual(q, vec2(1.0)));
+		sum += inside ? texture(src, q) : vec4(0.0, 0.0, 0.0, 1.0);
 	}
 	imageStore(dst, px, sum / float(@SAMPLES@));
 }

@@ -34,6 +34,7 @@
 #include "core/math/transform_3d.h"
 #include "core/os/mutex.h"
 #include "core/templates/hash_map.h"
+#include "core/templates/local_vector.h"
 #include "scene/resources/compositor.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_buffer_custom_data_rd.h"
 #include "servers/rendering/rendering_device.h"
@@ -66,8 +67,10 @@ public:
 	Size2i targets_for;
 	int current = 0;
 	bool have_history = false;
+	uint32_t history_serial = 0; // PXTGI3D::reset_history's count when this view last dropped its history
 	Transform3D prev_cam_transform;
 	Projection prev_projection;
+	uint64_t prev_time_usec = 0; // when the last frame was drawn, for the camera's speed
 
 	void ensure(RenderingDevice *p_rd, const Size2i &p_frame);
 	void configure(RenderSceneBuffersRD *p_render_buffers) override {}
@@ -166,13 +169,55 @@ public:
 		// The shapes include triangle meshes: the tree has leaves of one shape, and the tracing passes walk it and the
 		// meshes' trees in one loop.
 		bool mesh_walk = false;
+		// The debug views drawn in the scene (PXTGI3D::debug_view): 0 off, 1 the rays of the texel at debug_point (a
+		// fraction of the screen), 2 the radiance cache's cells around the camera.
+		int debug_view = 0;
+		Vector2 debug_point = Vector2(0.5f, 0.5f);
+		// Bumped by PXTGI3D::reset_history (a camera cut): every view drops its history; cache_reset also empties the
+		// radiance cache.
+		uint32_t history_serial = 0;
+		bool cache_reset = false;
 	};
+
+	// What the debug views draw. A ray of the texel at the debug point: where it started and ended (world space), how it
+	// ended, and the light it brought back (as the GI buffer holds it, before the albedo).
+	enum DebugRayKind {
+		DEBUG_RAY_SCREEN, // hit a surface on screen
+		DEBUG_RAY_WORLD, // hit a collision shape
+		DEBUG_RAY_ESCAPED, // hit nothing and left the scene: Godot's ambient light takes its share
+		DEBUG_RAY_LOST, // hit nothing within reach, still inside the scene: Godot's ambient light takes its share too
+	};
+	struct DebugRay {
+		Vector3 from;
+		Vector3 to;
+		int kind = DEBUG_RAY_SCREEN;
+		Color light;
+	};
+	// A radiance cache cell in use: where it is and faces, the light leaving it, and how many frames since a ray used it.
+	struct DebugCell {
+		Vector3 position;
+		Vector3 normal;
+		Color light;
+		uint32_t idle = 0;
+	};
+	// The latest of each (serial: bumped each time they're read back).
+	static uint64_t get_debug_rays(LocalVector<DebugRay> &r_rays);
+	// The stats view (debug_view 3): the frame's counters, as PXTGI3D::get_debug_stats lists them.
+	static constexpr int STAT_COUNT = 16;
+	static uint64_t get_debug_stats(uint32_t r_stats[STAT_COUNT]);
+	static uint64_t get_debug_cells(LocalVector<DebugCell> &r_cells);
 
 private:
 	static Mutex mutex;
 	static std::atomic<int> settle; // frames still to draw before the GI has converged (the editor draws lazily)
 	static HashMap<ObjectID, Snapshot> settings; // per node
 	static HashMap<ObjectID, int> worlds; // nodes per world
+	static LocalVector<DebugRay> debug_rays;
+	static uint64_t debug_ray_serial;
+	static LocalVector<DebugCell> debug_cells;
+	static uint64_t debug_cell_serial;
+	static uint32_t debug_stats[STAT_COUNT];
+	static uint64_t debug_stat_serial;
 
 	enum Pass {
 		PASS_TRACE,
@@ -214,6 +259,13 @@ private:
 	RID cache_keys;
 	RID cache_cells;
 	uint32_t frame = 0;
+	RID debug_buffer; // the debug point's rays (always bound to the trace pass; read back only for the ray view)
+	RID stats_buffer; // the stats view's counters (always bound; cleared, filled and read back only for that view)
+	uint32_t debug_cells_read = 0; // the frame the cache view last read the cells back
+	uint32_t history_serial = 0; // the last PXTGI3D::reset_history seen
+
+	void _read_debug_rays(RenderingDevice *p_rd, const Transform3D &p_cam);
+	void _read_debug_cells(RenderingDevice *p_rd, const Vector3 &p_camera);
 
 	bool _ensure(RenderingDevice *p_rd);
 	void _dispatch(RenderingDevice *p_rd, int p_pass, const Vector<RD::Uniform> &p_uniforms, const Size2i &p_size, const void *p_push, uint32_t p_push_size);

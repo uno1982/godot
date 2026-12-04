@@ -35,9 +35,11 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
+#include "core/variant/typed_array.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/3d/shape_3d.h"
 #include "scene/resources/environment.h"
+#include "scene/resources/immediate_mesh.h"
 
 // PXTGI (experimental): the module's own per-pixel global illumination, traced on screen and then against the physics
 // shapes, delivered through Forward+'s stock GI path. With SDFGI enabled, every surface shader reads Godot's per-pixel
@@ -60,6 +62,16 @@ class PXTGI3D : public Node3D {
 	float max_distance = 8.0f;
 	float world_ray_distance = 30.0f;
 	int debug = 0;
+	int debug_view = 0;
+	Vector2 debug_point = Vector2(0.5f, 0.5f);
+	// The debug views' overlay (an internal child, drawn over everything): the last few frames' rays, or the cells.
+	MeshInstance3D *debug_mesh = nullptr; // in the editor
+	Ref<ImmediateMesh> debug_lines;
+	RID debug_canvas_item; // in a running game: drawn on the viewport's canvas, away from exposure and glow
+	LocalVector<PhysXGIEffect::DebugRay> debug_ray_history;
+	uint64_t debug_serial = 0;
+	uint32_t history_serial = 0;
+	bool cache_reset = false;
 	bool multi_bounce = true;
 	int rays_per_texel = 4;
 	int emissive_candidates = 6;
@@ -225,6 +237,8 @@ private:
 	void _attach();
 	void _detach();
 	void _publish();
+	void _draw_debug();
+	void _clear_debug();
 
 protected:
 	void _notification(int p_what);
@@ -254,4 +268,11 @@ public:
 	float get_reflection_roughness_cutoff() const { return reflection_cutoff; }
 	void set_debug(int p_value) { debug = p_value; }
 	int get_debug() const { return debug; }
+	void set_debug_view(int p_value);
+	int get_debug_view() const { return debug_view; }
+	void set_debug_point(const Vector2 &p_point) { debug_point = p_point.clamp(Vector2(), Vector2(1, 1)); }
+	Vector2 get_debug_point() const { return debug_point; }
+	TypedArray<Dictionary> get_debug_rays() const;
+	void reset_history(bool p_cache = false);
+	Dictionary get_debug_stats() const;
 };

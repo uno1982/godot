@@ -520,6 +520,19 @@ multiple bounces.
   point weighs that many and traces one, so light beside a strip doesn't crawl
   in a scene with many of them. More is steadier and costs a little more of the
   trace pass; a scene with no emissives pays nothing.
+- The light is averaged over frames: about 20 with the camera still (a room
+  lit only through a small window stays steady), down to 6 while it moves
+  (walking into a dark tunnel, the light from where it was fades faster); the
+  frame's cost is the same either way. Light from off screen fades through
+  the radiance cache over a second or two. At a camera cut or a teleport,
+  `reset_history()` starts over from the new view (`reset_history(true)`
+  empties the cache too).
+- `debug_view` draws what PXTGI traces over the view: the rays of the
+  surface point at `debug_point`, colored by how each ended (on screen, a
+  collision shape, the sky, out of reach), or the radiance cache's cells;
+  Stats draws nothing and `get_debug_stats()` returns the frame's counters
+  (how many rays hit, the hit fraction this frame and accumulated). They
+  read the GPU's results back every frame: a debugging aid.
 - Demos: `demo/editor/rendering/gi_courtyard.tscn`, `gi_courtyard_night.tscn`,
   `gi_cornell_box.tscn`, `demo/cpu/physx_playground_gi.tscn` (key `G`),
   `gi_mirror_character.tscn` (a traced character in a mirror, first person).

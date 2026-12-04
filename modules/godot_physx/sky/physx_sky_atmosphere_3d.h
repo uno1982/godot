@@ -108,6 +108,10 @@ private:
 	float sky_intensity = 4.0f; // physically the sky is a few % of the sunlit ground; this reads as Godot's default look
 	float sun_disk_size = 0.545f; // degrees, apparent diameter
 	float sun_disk_intensity = 1.0f;
+	// The halo around the sun, painted into the sky as Godot's procedural sky paints one (sun_angle_max, sun_curve).
+	float sun_halo_size = 20.0f; // degrees from the sun's center
+	float sun_halo_intensity = 1.0f;
+	float sun_halo_curve = 0.15f;
 
 	// Time of day: where the sun (and moon) stand, from the date, the hour and the latitude.
 	bool drive_sun_direction = false;
@@ -294,6 +298,12 @@ public:
 	float get_sun_disk_size() const { return sun_disk_size; }
 	void set_sun_disk_intensity(float p_intensity);
 	float get_sun_disk_intensity() const { return sun_disk_intensity; }
+	void set_sun_halo_size(float p_degrees);
+	float get_sun_halo_size() const { return sun_halo_size; }
+	void set_sun_halo_intensity(float p_intensity);
+	float get_sun_halo_intensity() const { return sun_halo_intensity; }
+	void set_sun_halo_curve(float p_curve);
+	float get_sun_halo_curve() const { return sun_halo_curve; }
 
 	void set_drive_sun_direction(bool p_enable);
 	bool is_driving_sun_direction() const { return drive_sun_direction; }

@@ -229,10 +229,19 @@
 			Brightness of the sun's disk in the sky. At 1 it's about as bright as Godot's own sky's sun: a bright white on screen, but not so bright that glow, [PhysXLensFlare3D] or [PhysXLightShafts3D] smear it over the sky.
 		</member>
 		<member name="sun_disk_size" type="float" setter="set_sun_disk_size" getter="get_sun_disk_size" default="0.545">
-			Apparent diameter of the sun, in degrees. The disk is drawn in the sky but not in the radiance map, where the light's own specular stands for it.
+			Apparent diameter of the sun, in degrees, used when the [member sun] light has no angular size of its own: with its [member Light3D.light_angular_distance] above 0 (which also softens its shadows), the disk is that size. The disk is drawn in the sky but not in the radiance map, where the light's own specular stands for it.
 		</member>
 		<member name="sun_energy" type="float" setter="set_sun_energy" getter="get_sun_energy" default="-1.0">
 			With [member drive_sun_color], the [member sun] light's energy outside the atmosphere; what reaches the ground is less, the lower the sun. -1: the light's own energy, so adding the sky to a scene keeps its exposure (and the lens effects and light shafts, whose thresholds follow the light's energy).
+		</member>
+		<member name="sun_halo_curve" type="float" setter="set_sun_halo_curve" getter="get_sun_halo_curve" default="0.15">
+			How the [member sun_halo_size] halo falls off from the disk, as [member ProceduralSkyMaterial.sun_curve]: lower keeps it tighter around the disk, higher spreads it out.
+		</member>
+		<member name="sun_halo_intensity" type="float" setter="set_sun_halo_intensity" getter="get_sun_halo_intensity" default="1.0">
+			How bright the halo is next to the disk: [code]1[/code] is the sun's color at about the brightness Godot's [ProceduralSkyMaterial] gives its sun (a light energy of 1), the sky blending into it at the disk's edge and back out over [member sun_halo_size]; the disk stays brighter, the halo's core. It never darkens the sky. [code]0[/code] turns it off: the sun is then only its disk and the faint glow the air itself scatters ([member mie_scale]).
+		</member>
+		<member name="sun_halo_size" type="float" setter="set_sun_halo_size" getter="get_sun_halo_size" default="20.0">
+			How far from the sun's center its halo reaches, in degrees: the glow a camera shows around something as bright as the sun, painted into the sky as [member ProceduralSkyMaterial.sun_angle_max] paints it. Being part of the sky, it stays at the screen's edge once the disk has left it (the [Environment]'s glow, made from what's on screen, goes with the disk), and geometry in front hides it. It takes the color of the sunlight reaching the viewer (red toward sunset, gone with the sun below the horizon). It isn't in the sky's radiance map, so it adds no ambient light or reflections.
 		</member>
 		<member name="time_of_day" type="float" setter="set_time_of_day" getter="get_time_of_day" default="12.0">
 			Hour of the day (solar time, 12 is noon) for [member drive_sun_direction].

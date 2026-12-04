@@ -972,6 +972,14 @@ scene isn't changed.
 - `drive_sun_direction` places the sun from `time_of_day`, `day_of_year`,
   `latitude` and `north_heading`. `day_length` (real minutes per day) runs the
   clock in game.
+- The sun's disk takes the sun light's `light_angular_distance` (the angle
+  that also softens its shadows) when it's above 0, else `sun_disk_size`; it
+  stays brighter than the sky down to the horizon. A halo around it is
+  painted into the sky (`sun_halo_size`, `sun_halo_intensity`,
+  `sun_halo_curve`, as `ProceduralSkyMaterial`'s `sun_angle_max` and
+  `sun_curve`), so the glow stays at the screen's edge once the disk has left
+  it, where the `Environment`'s glow, made from what's on screen, goes with
+  the disk. It takes the sunlight's color and fades as the sun sets.
 - An optional `moon` light, with a `moon_phase`, gives moonlight at night. The
   moon's disk shows its phase. Stars come out at dusk and turn with the sky.
   For a night with no day, set only `moon`: the sky follows that light, with

@@ -499,6 +499,19 @@ uniform vec3 sun_direction = vec3(0.0, 1.0, 0.0);
 uniform float sky_intensity = 1.0;
 uniform float sun_cos_half_apex = 0.99999;
 uniform float sun_disk_luminance = 0.0;
+uniform float sun_cos_halo = 0.94;
+uniform float sun_halo_luminance = 0.0;
+uniform float sun_halo_power = 6.667;
+
+// The sun's color through the air (transmittance T), kept bright. The disk is drawn far dimmer than the real sun (a few
+// times the sky, not a hundred thousand, which would only smear glow, flares and shafts over half the sky), so taken as
+// it is, near the horizon (a few percent of it getting through) it fell below the glowing sky around it: no disk at
+// sunrise, and a halo blended toward it darkened the sky. Its hue is kept, its brightness held up (its brightest channel
+// at least 0.6): at the horizon it still outshines the sky, as the real sun does.
+vec3 sun_seen(vec3 T) {
+	float peak = max(T.r, max(T.g, T.b));
+	return peak > 1e-5 ? T * max(1.0, 0.6 / peak) : vec3(0.0);
+}
 uniform vec3 moon_direction = vec3(0.0, -1.0, 0.0);
 uniform float moon_cos_half_apex = 0.99999;
 uniform float moon_disk_luminance = 0.0;
@@ -767,7 +780,30 @@ void sky() {
 			float start = sun_cos_half_apex + (1.0 - sun_cos_half_apex) * 0.25;
 			float w = 1.0 - clamp((start - v_dot_l) / (start - sun_cos_half_apex), 0.0, 1.0);
 			vec3 T = textureLod(transmittance_lut, transmittance_to_uv(h, d.y), 0.0).rgb;
-			L += T * sun_disk_luminance * w;
+			L += sun_seen(T) * sun_disk_luminance * w;
+		}
+	}
+	if (!AT_CUBEMAP_PASS && !ground && sun_halo_luminance > 0.0) {
+		// The halo a camera shows around something as bright as the sun, painted into the sky as Godot's procedural sky
+		// paints it (sun_angle_max, sun_curve): the sky blended toward the sun's color, fully at the disk's edge and
+		// falling off from it, at about the brightness Godot's procedural sky gives it (its sun at an energy of 1); the
+		// disk, brighter, stays its core, as in a photograph of the sun. It stays
+		// at the screen's edge after the disk has left it, where the environment's glow, made from what's on screen, goes
+		// with the disk. In the sun's light as it reaches the viewer: reddened toward sunset, gone with the sun below the
+		// horizon. Not in the radiance map (no ambient light from it), as the disk.
+		float v_dot_l = dot(d, sun_direction);
+		if (v_dot_l > sun_cos_halo) {
+			float c2 = clamp((sun_cos_half_apex - v_dot_l) / max(sun_cos_half_apex - sun_cos_halo, 1e-6), 0.0, 1.0);
+			vec3 T_sun = textureLod(transmittance_lut, transmittance_to_uv(h, sun_direction.y), 0.0).rgb;
+			// The table's transmittance doesn't know the planet is in the way: below the horizon it still gives the
+			// sunset's red, and the halo glowed on a dark horizon where the sun had set. Faded out as the sun crosses the
+			// horizon as seen from here (lower from high up), as the sun light fades.
+			float mu_horizon = -sqrt(max(0.0, 1.0 - (atmosphere.x * atmosphere.x) / (h * h)));
+			float sun_up = smoothstep(mu_horizon - 0.005, mu_horizon + 0.05, sun_direction.y);
+			float w = pow(1.0 - c2, sun_halo_power) * sun_up;
+			// Toward the sun's color at the halo's brightness (the disk, far brighter, stays its core), never darker
+			// than the sky already is there.
+			L = mix(L, max(L, sun_seen(T_sun) * sun_halo_luminance), w);
 		}
 	}
 	if (cirrus_coverage > 0.0 && !ground && d.y > 0.0) {
@@ -1618,7 +1654,14 @@ void PhysXSkyAtmosphere3D::_update(bool p_force) {
 		sky_view_texture->set_texture_rd_rid(gpu->sky_view);
 	}
 
-	const float half_apex = Math::deg_to_rad(sun_disk_size * 0.5f);
+	// The disk as big as the sun light says it is (its angular size, which also softens its shadows), if it says.
+	float disk_degrees = sun_disk_size;
+	if (DirectionalLight3D *sun = _get_sun()) {
+		if (sun->get_param(Light3D::PARAM_SIZE) > 0.0f) {
+			disk_degrees = sun->get_param(Light3D::PARAM_SIZE);
+		}
+	}
+	const float half_apex = Math::deg_to_rad(disk_degrees * 0.5f);
 	material->set_shader_parameter("atmosphere", Vector4(planet_radius, planet_radius + atmosphere_height, view_height, 0));
 	material->set_shader_parameter("sun_direction", to_sun);
 	material->set_shader_parameter("sky_intensity", sky_intensity);
@@ -1626,7 +1669,13 @@ void PhysXSkyAtmosphere3D::_update(bool p_force) {
 	// The disk's brightness: about Godot's own sun's (4), a bright white on screen -- not the real sun's, thousands of
 	// times the sky, which only feeds glow, lens effects and light shafts until they smear it over half the sky. Not scaled with the sky's intensity
 	// (the shader multiplies everything by it, so it's divided out here).
-	material->set_shader_parameter("sun_disk_luminance", sun_disk_intensity * 4.0f / MAX(sky_intensity, 0.01f));
+	const float sun_disk_luminance_value = sun_disk_intensity * 4.0f / MAX(sky_intensity, 0.01f);
+	material->set_shader_parameter("sun_disk_luminance", sun_disk_luminance_value);
+	// The halo's brightness at the disk's edge: Godot's procedural sky's (its sun's color at an energy of 1), in the sky's
+	// units (the shader multiplies by its intensity).
+	material->set_shader_parameter("sun_cos_halo", Math::cos(MAX(Math::deg_to_rad(sun_halo_size), half_apex + 1e-4f)));
+	material->set_shader_parameter("sun_halo_luminance", sun_disk_luminance_value > 0.0f ? sun_halo_intensity / MAX(sky_intensity, 0.01f) : 0.0f);
+	material->set_shader_parameter("sun_halo_power", 1.0f / MAX(sun_halo_curve, 0.01f));
 	const float moon_half_apex = Math::deg_to_rad(moon_disk_size * 0.5f);
 	material->set_shader_parameter("moon_direction", to_moon);
 	material->set_shader_parameter("moon_cos_half_apex", Math::cos(moon_half_apex));
@@ -2023,6 +2072,9 @@ SKY_SETTER(float, multi_scattering, MAX(p_value, 0.0f))
 SKY_SETTER(float, sky_intensity, MAX(p_value, 0.0f))
 SKY_SETTER(float, sun_disk_size, CLAMP(p_value, 0.0f, 20.0f))
 SKY_SETTER(float, sun_disk_intensity, MAX(p_value, 0.0f))
+SKY_SETTER(float, sun_halo_size, CLAMP(p_value, 0.0f, 90.0f))
+SKY_SETTER(float, sun_halo_intensity, MAX(p_value, 0.0f))
+SKY_SETTER(float, sun_halo_curve, CLAMP(p_value, 0.01f, 1.0f))
 SKY_SETTER(float, sun_energy, p_value < 0.0f ? -1.0f : p_value)
 
 SKY_SETTER(float, time_of_day, Math::fposmod(p_value, 24.0f))
@@ -2195,6 +2247,12 @@ void PhysXSkyAtmosphere3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_sun_disk_size"), &PhysXSkyAtmosphere3D::get_sun_disk_size);
 	ClassDB::bind_method(D_METHOD("set_sun_disk_intensity", "intensity"), &PhysXSkyAtmosphere3D::set_sun_disk_intensity);
 	ClassDB::bind_method(D_METHOD("get_sun_disk_intensity"), &PhysXSkyAtmosphere3D::get_sun_disk_intensity);
+	ClassDB::bind_method(D_METHOD("set_sun_halo_size", "degrees"), &PhysXSkyAtmosphere3D::set_sun_halo_size);
+	ClassDB::bind_method(D_METHOD("get_sun_halo_size"), &PhysXSkyAtmosphere3D::get_sun_halo_size);
+	ClassDB::bind_method(D_METHOD("set_sun_halo_intensity", "intensity"), &PhysXSkyAtmosphere3D::set_sun_halo_intensity);
+	ClassDB::bind_method(D_METHOD("get_sun_halo_intensity"), &PhysXSkyAtmosphere3D::get_sun_halo_intensity);
+	ClassDB::bind_method(D_METHOD("set_sun_halo_curve", "curve"), &PhysXSkyAtmosphere3D::set_sun_halo_curve);
+	ClassDB::bind_method(D_METHOD("get_sun_halo_curve"), &PhysXSkyAtmosphere3D::get_sun_halo_curve);
 	ClassDB::bind_method(D_METHOD("get_sun_transmittance", "to_sun", "altitude_km"), &PhysXSkyAtmosphere3D::get_sun_transmittance, DEFVAL(0.0f));
 	ClassDB::bind_method(D_METHOD("get_sky"), &PhysXSkyAtmosphere3D::get_sky);
 	ClassDB::bind_method(D_METHOD("set_drive_sun_direction", "enable"), &PhysXSkyAtmosphere3D::set_drive_sun_direction);
@@ -2314,6 +2372,9 @@ void PhysXSkyAtmosphere3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sky_intensity", PROPERTY_HINT_RANGE, "0,16,0.01,or_greater"), "set_sky_intensity", "get_sky_intensity");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sun_disk_size", PROPERTY_HINT_RANGE, "0,10,0.001,suffix:°"), "set_sun_disk_size", "get_sun_disk_size");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sun_disk_intensity", PROPERTY_HINT_RANGE, "0,16,0.01,or_greater"), "set_sun_disk_intensity", "get_sun_disk_intensity");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sun_halo_size", PROPERTY_HINT_RANGE, "0,90,0.1,suffix:°"), "set_sun_halo_size", "get_sun_halo_size");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sun_halo_intensity", PROPERTY_HINT_RANGE, "0,4,0.01,or_greater"), "set_sun_halo_intensity", "get_sun_halo_intensity");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sun_halo_curve", PROPERTY_HINT_RANGE, "0.01,1,0.01"), "set_sun_halo_curve", "get_sun_halo_curve");
 	ADD_GROUP("Time of Day", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "drive_sun_direction"), "set_drive_sun_direction", "is_driving_sun_direction");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "time_of_day", PROPERTY_HINT_RANGE, "0,24,0.01,suffix:h"), "set_time_of_day", "get_time_of_day");

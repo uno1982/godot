@@ -17,9 +17,36 @@
 	</description>
 	<tutorials>
 	</tutorials>
+	<methods>
+		<method name="get_debug_rays" qualifiers="const">
+			<return type="Dictionary[]" />
+			<description>
+				With [member debug_view] on Rays, the latest frame's rays of the surface point at [member debug_point], each a [Dictionary]: [code]from[/code] and [code]to[/code] (world positions), [code]kind[/code] (how it ended: [code]0[/code] a surface on screen, [code]1[/code] a collision shape, [code]2[/code] it left the scene, [code]3[/code] it hit nothing within [member world_ray_distance]) and [code]light[/code] (the light it brought back). Empty otherwise.
+			</description>
+		</method>
+		<method name="get_debug_stats" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				With [member debug_view] on Stats, the latest frame's counters over the whole view: [code]rays[/code] and [code]ray_hit_fraction[/code] (this frame's rays and the share that hit something), [code]nan_texels[/code] (texels whose result was discarded), [code]texels[/code], [code]fresh_hit_fraction[/code] and [code]accum_hit_fraction[/code] (the mean hit fraction of this frame's rays and of the accumulated result), [code]history_texels[/code] and [code]history_hit_fraction[/code] (those with history, before this frame's blend), [code]fresh_light[/code] and [code]accum_light[/code] (mean brightness of the hits' light), [code]fresh_texels_missing[/code] and [code]accum_texels_missing[/code] (texels below a full hit fraction), [code]pixels[/code], [code]resolved_hit_fraction[/code] and [code]resolved_pixels_missing[/code] (what's handed to the surfaces). Where rays miss, the environment's ambient light takes their share.
+			</description>
+		</method>
+		<method name="reset_history">
+			<return type="void" />
+			<param index="0" name="cache" type="bool" default="false" />
+			<description>
+				Drops what PXTGI has accumulated over past frames on every view, as at a camera cut or a teleport: the next frames start over from their own rays (noisy for a moment) instead of carrying light from where the camera was. With [param cache], the radiance cache is emptied too, which [member multi_bounce] then refills over a second or so.
+			</description>
+		</method>
+	</methods>
 	<members>
 		<member name="debug" type="int" setter="set_debug" getter="get_debug" default="0">
 			Shows one stage of the work instead of the lit scene, to see what each adds. [code]0[/code] is off (the normal result).
+		</member>
+		<member name="debug_point" type="Vector2" setter="set_debug_point" getter="get_debug_point" default="Vector2(0.5, 0.5)">
+			Where on the screen the [member debug_view]'s rays are drawn from, as a fraction of its width and height ([code]Vector2(0.5, 0.5)[/code]: its center).
+		</member>
+		<member name="debug_view" type="int" setter="set_debug_view" getter="get_debug_view" default="0">
+			Draws what PXTGI traces over the view (walls included), to see where its light comes from: on the screen in a running game, as lines in the scene in the editor. [code]0[/code] is off. [code]1[/code] (Rays): the rays of the surface point at [member debug_point], over the last 16 frames, from the point (a small white cross) to where each ended, colored by how it ended: green, it hit a surface on screen; yellow, a collision shape; cyan, it hit nothing and left the scene; red, it hit nothing within [member world_ray_distance] while still inside the scene. A ray that hit nothing lets the environment's ambient light (the sky's, by default) through in its place. The last fifth of each ray is drawn in the light it brought back. [code]2[/code] (Cache): the radiance cache's cells within 40 m of the camera, each a dot in the light leaving it, scaled so the brightest are white (cells no ray has used for a second are dim). [code]3[/code] (Stats): draws nothing; [method get_debug_stats] returns the frame's counters. Both read the GPU's results back every frame (the cache every 15 frames), which stalls rendering: a debugging aid only.
 		</member>
 		<member name="emissive_candidates" type="int" setter="set_emissive_candidates" getter="get_emissive_candidates" default="6">
 			How many emissives (and points on them) each traced point weighs, from [code]1[/code] to [code]16[/code], before spending its one shadow ray on the one likely to light it most. Weighing is cheap arithmetic, so in a scene with many small emissives this steadies the light for far less than more shadow rays would: a point beside a light strip nearly always picks that strip, rather than rarely hitting it among all the others, which the denoiser would smear into shadows that crawl.

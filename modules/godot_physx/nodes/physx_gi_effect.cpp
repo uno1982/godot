@@ -34,6 +34,7 @@
 #include "physx_compositor_effects.h"
 
 #include "core/object/callable_mp.h"
+#include "core/os/os.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/resources/3d/world_3d.h"
 #include "servers/rendering/renderer_rd/environment/sky.h"
@@ -54,6 +55,12 @@ Mutex PhysXGIEffect::mutex;
 std::atomic<int> PhysXGIEffect::settle{ 0 };
 HashMap<ObjectID, PhysXGIEffect::Snapshot> PhysXGIEffect::settings;
 HashMap<ObjectID, int> PhysXGIEffect::worlds;
+LocalVector<PhysXGIEffect::DebugRay> PhysXGIEffect::debug_rays;
+uint64_t PhysXGIEffect::debug_ray_serial = 0;
+LocalVector<PhysXGIEffect::DebugCell> PhysXGIEffect::debug_cells;
+uint64_t PhysXGIEffect::debug_cell_serial = 0;
+uint32_t PhysXGIEffect::debug_stats[PhysXGIEffect::STAT_COUNT] = {};
+uint64_t PhysXGIEffect::debug_stat_serial = 0;
 
 namespace {
 
@@ -123,6 +130,7 @@ layout(set = 0, binding = 9, std140) uniform Frame {
 	vec4 traced_lo[8];
 	vec4 traced_hi[8];
 	ivec4 traced; // x: count
+	ivec4 debug_ray; // xy: the texel whose rays the ray view draws, z: on
 }
 f;
 
@@ -916,6 +924,8 @@ vec3 background_light(vec3 d) {
 #endif
 }
 
+)"
+					R"(
 // Whether a ray that hit nothing within reach has left the scene (the box around every shape): only then does it see
 // the background. One that ran out of reach inside a large closed space (a long tunnel) doesn't.
 bool escapes(vec3 o, vec3 d, float reach) {
@@ -1110,6 +1120,8 @@ vec3 world_light(vec3 x, vec3 n, int hit, sampler2D depth_tex, sampler2D color_t
 	return glow + albedo * direct_light(x, n);
 }
 
+)"
+					R"(
 // The emissive whose box holds world point w (a little grown), or -1.
 int emissive_at(vec3 w) {
 	for (int i = 0; i < int(f.reflect.z); i++) {
@@ -1345,6 +1357,17 @@ layout(set = 0, binding = 0) uniform sampler2D depth_tex;
 layout(set = 0, binding = 1) uniform sampler2D normal_tex;
 layout(set = 0, binding = 2) uniform sampler2D color_tex;
 layout(rgba16f, set = 0, binding = 3) uniform restrict writeonly image2D dst;
+// The ray view: for the texel at f.debug_ray.xy, each ray's start (w: how it ended, as DebugRayKind), end and light,
+// three vec4 a ray, then the ray count (12: x).
+layout(std430, set = 0, binding = 13) restrict writeonly buffer DebugRays {
+	vec4 v[];
+}
+debug_rays;
+// The stats view (PXTGI3D debug_view 3, f.debug_ray.w): counters summed over the frame, read back after the resolve.
+layout(std430, set = 0, binding = 16) restrict buffer Stats {
+	uint s[];
+}
+stats;
 
 @WORLD@
 
@@ -1363,6 +1386,10 @@ void main() {
 	}
 	ivec2 fp = frame_pixel(px, f.sizes.zw);
 	float depth = texelFetch(depth_tex, fp, 0).r;
+	bool debug_texel = f.debug_ray.z != 0 && px == f.debug_ray.xy;
+	if (debug_texel) {
+		debug_rays.v[12] = vec4(0.0);
+	}
 	if (depth <= 0.0) {
 		imageStore(dst, px, vec4(0.0));
 		return;
@@ -1392,6 +1419,10 @@ void main() {
 		float jitter = fract(noise.z + index * 0.6180339887);
 		bool found = false;
 		float last = 0.0;
+		vec3 world_dir = mat3(f.view_to_world) * dir;
+		float debug_kind = 3.0; // DEBUG_RAY_LOST until known otherwise
+		vec3 debug_end = world_origin + world_dir * f.ambient.w;
+		vec3 debug_light = vec3(0.0);
 		// Debug mode 3: only the collision shapes' light, to see what the world trace adds.
 		for (int s = 0; s < (int(f.misc.w) >= 3 ? 0 : STEPS); s++) {
 			float along = f.misc.y * pow((float(s) + jitter) / float(STEPS), 2.0);
@@ -1430,23 +1461,46 @@ void main() {
 					light += clamp_firefly(seen);
 					hits += 1.0;
 					found = true;
+					debug_kind = 0.0;
+					debug_end = (f.view_to_world * vec4(origin + dir * along, 1.0)).xyz;
+					debug_light = clamp_firefly(seen);
 				}
 				break;
 			}
 		}
 		if (!found && f.counts.x > 0) {
 			// Off the screen, or past what it shows: the collision shapes.
-			vec3 world_dir = mat3(f.view_to_world) * dir;
 			float t = f.ambient.w;
 			vec3 wn;
 			int hit = trace_world(world_origin, world_dir, t, wn);
 			if (hit >= 0) {
-				light += clamp_firefly(world_light(world_origin + world_dir * t, wn, hit, depth_tex, color_tex, true, emissives == 0, false));
+				vec3 seen = clamp_firefly(world_light(world_origin + world_dir * t, wn, hit, depth_tex, color_tex, true, emissives == 0, false));
+				light += seen;
 				hits += 1.0;
+				found = true;
+				debug_kind = 1.0;
+				debug_end = world_origin + world_dir * t;
+				debug_light = seen;
 			}
 		}
+		if (debug_texel) {
+			if (!found && (f.counts.x == 0 || escapes(world_origin, world_dir, f.ambient.w))) {
+				debug_kind = 2.0;
+				debug_light = background_light(world_dir);
+			}
+			debug_rays.v[r * 3] = vec4(world_origin, debug_kind);
+			debug_rays.v[r * 3 + 1] = vec4(debug_end, 0.0);
+			debug_rays.v[r * 3 + 2] = vec4(debug_light, 0.0);
+		}
+	}
+	if (debug_texel) {
+		debug_rays.v[12] = vec4(float(RAYS), 0.0, 0.0, 0.0);
 	}
 	vec4 result = vec4(light, hits) / float(RAYS);
+	if (f.debug_ray.w != 0) {
+		atomicAdd(stats.s[0], uint(RAYS));
+		atomicAdd(stats.s[1], uint(hits + 0.5));
+	}
 	// The emissives, sampled directly: one, a point on its surface, a shadow ray. Its light is what the texel's rays
 	// would have gathered from it by chance (they no longer count its glow), in the GI buffer's units (the mean of the
 	// light arriving, cosine weighted: irradiance / pi).
@@ -1464,6 +1518,9 @@ void main() {
 		result.rgb += sample_emissive_resampled(xw, nw, xi, pick, fract(choose), emissives);
 	}
 	// One bad sample would otherwise live on in the accumulation forever.
+	if (f.debug_ray.w != 0 && (any(isnan(result)) || any(isinf(result)))) {
+		atomicAdd(stats.s[2], 1u);
+	}
 	imageStore(dst, px, any(isnan(result)) || any(isinf(result)) ? vec4(0.0) : result);
 }
 )",
@@ -1475,18 +1532,23 @@ void main() {
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 @COMMON@
 layout(push_constant, std430) uniform Params {
-	ivec4 history; // x: there is history
+	ivec4 history; // x: there is history, y: the frames the history settles to (fewer while the camera moves)
 }
 pc;
 layout(set = 0, binding = 0) uniform sampler2D trace_tex;
 layout(set = 0, binding = 1) uniform sampler2D prev_accum;
 layout(set = 0, binding = 2) uniform sampler2D prev_depth_tex;
 layout(set = 0, binding = 3) uniform sampler2D depth_tex;
-layout(rgba16f, set = 0, binding = 4) uniform restrict writeonly image2D accum;
+layout(rgba32f, set = 0, binding = 4) uniform restrict writeonly image2D accum;
 layout(r32f, set = 0, binding = 5) uniform restrict writeonly image2D accum_depth;
 layout(set = 0, binding = 6) uniform sampler2D prev_moments;
-layout(rgba16f, set = 0, binding = 7) uniform restrict writeonly image2D moments;
+layout(rgba32f, set = 0, binding = 7) uniform restrict writeonly image2D moments;
 layout(r32f, set = 0, binding = 8) uniform restrict writeonly image2D variance;
+// The stats view (PXTGI3D debug_view 3, f.debug_ray.w): counters summed over the frame, read back after the resolve.
+layout(std430, set = 0, binding = 16) restrict buffer Stats {
+	uint s[];
+}
+stats;
 
 float luminance(vec3 c) {
 	return dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -1510,6 +1572,7 @@ void main() {
 	vec4 now = texelFetch(trace_tex, px, 0);
 	float l = luminance(now.rgb);
 	vec4 result = now;
+	float stat_was_a = -1.0; // the history's hit fraction before this frame's blend (-1: none)
 	vec3 m = vec3(l, l * l, 1.0); // mean, mean of the square, frames of history
 	if (pc.history.x != 0) {
 		float expected;
@@ -1521,33 +1584,15 @@ void main() {
 				vec4 was_light = texture(prev_accum, uv);
 				vec3 was_m = texture(prev_moments, uv).xyz;
 				if (!any(isnan(was_light)) && !any(isnan(was_m))) {
-					// The fraction of rays that hit (alpha) is kept to the range this frame's rays around the texel (on
-					// the same surface) show. Godot lets its own ambient light (the sky's, by default) through where
-					// rays miss: walking slowly from a room open to the sky into a closed tunnel, where every ray hits,
-					// the texels carried the room's fraction along, and the sky's share glowed on the tunnel's floor,
-					// following the camera and staying until the view turned away. Where rays do escape, their range
-					// is wide and the history keeps its average. A texel whose own rays hit as often as its history
-					// leaves its neighbors unread.
-					if (now.a != was_light.a) {
-						float fewest = 1.0;
-						float most = 0.0;
-						for (int y = -1; y <= 1; y++) {
-							for (int x = -1; x <= 1; x++) {
-								ivec2 q = clamp(px + ivec2(x, y), ivec2(0), f.sizes.zw - 1);
-								float qd = texelFetch(depth_tex, frame_pixel(q, f.sizes.zw), 0).r;
-								if (qd <= 0.0 || abs(linear_depth(qd, f.clip.x, f.clip.y) + p.z) > 0.05 * -p.z) {
-									continue;
-								}
-								float qa = texelFetch(trace_tex, q, 0).a;
-								fewest = min(fewest, qa);
-								most = max(most, qa);
-							}
-						}
-						was_light.a = clamp(was_light.a, fewest, most);
-					}
-					// A surface just uncovered takes its first frames at full weight, then settles to a long average.
+					// A surface just uncovered takes its first frames at full weight, then settles to a long average: about
+					// 20 frames with the camera still, down to 6 while it moves (pc.history.y, by its speed). The rays
+					// read last frame's image, so light builds and fades through the history bounce after bounce: kept
+					// long while walking from a room open to the sky into a closed tunnel, the room's light lingered
+					// on the tunnel's floor for seconds. Long while still, so a room lit through small windows (a few
+					// rays in a hundred reach the sky) stays smooth.
 					float frames = min(was_m.z + 1.0, 32.0);
-					float alpha = max(1.0 / frames, 0.05);
+					float alpha = max(1.0 / frames, 1.0 / float(max(pc.history.y, 1)));
+					stat_was_a = was_light.a;
 					result = mix(was_light, now, alpha);
 					m = vec3(mix(was_m.xy, vec2(l, l * l), alpha), frames);
 				}
@@ -1558,6 +1603,23 @@ void main() {
 	float var = max(m.y - m.x * m.x, 0.0);
 	if (m.z < 4.0) {
 		var = max(var, 0.25 * m.x * m.x + 0.01);
+	}
+	if (f.debug_ray.w != 0) {
+		atomicAdd(stats.s[3], 1u);
+		atomicAdd(stats.s[4], uint(clamp(now.a, 0.0, 1.0) * 10000.0 + 0.5));
+		atomicAdd(stats.s[5], uint(clamp(result.a, 0.0, 1.0) * 10000.0 + 0.5));
+		if (stat_was_a >= 0.0) {
+			atomicAdd(stats.s[6], 1u);
+			atomicAdd(stats.s[7], uint(clamp(stat_was_a, 0.0, 1.0) * 10000.0 + 0.5));
+		}
+		atomicAdd(stats.s[8], uint(clamp(luminance(now.rgb), 0.0, 4.0) * 10000.0 + 0.5));
+		atomicAdd(stats.s[9], uint(clamp(luminance(result.rgb), 0.0, 4.0) * 10000.0 + 0.5));
+		if (now.a < 0.999) {
+			atomicAdd(stats.s[10], 1u);
+		}
+		if (result.a < 0.999) {
+			atomicAdd(stats.s[11], 1u);
+		}
 	}
 	imageStore(accum, px, result);
 	imageStore(accum_depth, px, vec4(-p.z));
@@ -1824,7 +1886,7 @@ layout(set = 0, binding = 1) uniform sampler2D prev_accum;
 layout(set = 0, binding = 2) uniform sampler2D prev_depth_tex;
 layout(set = 0, binding = 3) uniform sampler2D depth_tex;
 layout(set = 0, binding = 4) uniform sampler2D normal_tex;
-layout(rgba16f, set = 0, binding = 5) uniform restrict writeonly image2D accum;
+layout(rgba32f, set = 0, binding = 5) uniform restrict writeonly image2D accum;
 layout(r32f, set = 0, binding = 6) uniform restrict writeonly image2D accum_depth;
 
 void main() {
@@ -1950,6 +2012,11 @@ layout(rgba16f, set = 0, binding = 4) uniform restrict writeonly image2D ambient
 layout(rgba16f, set = 0, binding = 5) uniform restrict writeonly image2D reflection_buffer;
 layout(set = 0, binding = 7) uniform sampler2D reflect_tex;
 layout(set = 0, binding = 8) uniform sampler2D reflect_depth_tex;
+// The stats view (PXTGI3D debug_view 3, f.debug_ray.w): counters summed over the frame, read back after the resolve.
+layout(std430, set = 0, binding = 16) restrict buffer Stats {
+	uint s[];
+}
+stats;
 layout(set = 0, binding = 12) uniform sampler2DArray probe_atlas;
 
 // Traced + probes: the reflection a probe gives world point w along r at this roughness, as Godot's own probe
@@ -2131,6 +2198,13 @@ void main() {
 		alpha = 1e-3;
 	}
 	vec3 light = alpha > 0.0 ? gi.rgb / alpha : vec3(0.0);
+	if (f.debug_ray.w != 0) {
+		atomicAdd(stats.s[12], 1u);
+		atomicAdd(stats.s[13], uint(clamp(alpha, 0.0, 1.0) * 1000.0 + 0.5));
+		if (alpha < 0.999) {
+			atomicAdd(stats.s[14], 1u);
+		}
+	}
 	imageStore(ambient_buffer, px, vec4(light * f.misc.z, alpha));
 }
 )",
@@ -2257,6 +2331,7 @@ struct FrameData {
 	float traced_lo[8][4];
 	float traced_hi[8][4];
 	int32_t traced[4];
+	int32_t debug_ray[4];
 };
 
 void projection_info(const Projection &p_projection, const Size2i &p_size, float *r_info) {
@@ -2271,6 +2346,77 @@ void projection_info(const Projection &p_projection, const Size2i &p_size, float
 void PhysXGIEffect::set_settings(const ObjectID &p_node, const Snapshot &p_snapshot) {
 	MutexLock lock(mutex);
 	settings[p_node] = p_snapshot;
+}
+
+uint64_t PhysXGIEffect::get_debug_rays(LocalVector<DebugRay> &r_rays) {
+	MutexLock lock(mutex);
+	r_rays = debug_rays;
+	return debug_ray_serial;
+}
+
+uint64_t PhysXGIEffect::get_debug_stats(uint32_t r_stats[STAT_COUNT]) {
+	MutexLock lock(mutex);
+	memcpy(r_stats, debug_stats, sizeof(debug_stats));
+	return debug_stat_serial;
+}
+
+uint64_t PhysXGIEffect::get_debug_cells(LocalVector<DebugCell> &r_cells) {
+	MutexLock lock(mutex);
+	r_cells = debug_cells;
+	return debug_cell_serial;
+}
+
+void PhysXGIEffect::_read_debug_rays(RenderingDevice *p_rd, const Transform3D &p_cam) {
+	const Vector<uint8_t> bytes = p_rd->buffer_get_data(debug_buffer);
+	if (bytes.size() < 13 * 4 * (int)sizeof(float)) {
+		return;
+	}
+	const float *v = reinterpret_cast<const float *>(bytes.ptr());
+	const int count = CLAMP(int(v[12 * 4]), 0, 4);
+	MutexLock lock(mutex);
+	debug_rays.clear();
+	for (int i = 0; i < count; i++) {
+		const float *r = v + i * 12;
+		DebugRay ray;
+		ray.from = Vector3(r[0], r[1], r[2]);
+		ray.kind = int(r[3] + 0.5f);
+		ray.to = Vector3(r[4], r[5], r[6]);
+		ray.light = Color(r[8], r[9], r[10]);
+		debug_rays.push_back(ray);
+	}
+	debug_ray_serial++;
+}
+
+void PhysXGIEffect::_read_debug_cells(RenderingDevice *p_rd, const Vector3 &p_camera) {
+	const Vector<uint8_t> keys = p_rd->buffer_get_data(cache_keys);
+	const Vector<uint8_t> cells = p_rd->buffer_get_data(cache_cells);
+	if (keys.size() < CACHE_SLOTS * (int)sizeof(uint32_t) || cells.size() < CACHE_SLOTS * 20 * (int)sizeof(float)) {
+		return;
+	}
+	const uint32_t *k = reinterpret_cast<const uint32_t *>(keys.ptr());
+	const float *c = reinterpret_cast<const float *>(cells.ptr());
+	LocalVector<DebugCell> found;
+	for (int i = 0; i < CACHE_SLOTS; i++) {
+		if (k[i] == 0) {
+			continue;
+		}
+		const float *cell = c + i * 20; // pos, normal, albedo, incoming, outgoing
+		const Vector3 position(cell[0], cell[1], cell[2]);
+		if (position.distance_squared_to(p_camera) > 40.0f * 40.0f) {
+			continue;
+		}
+		DebugCell d;
+		d.position = position;
+		d.normal = Vector3(cell[4], cell[5], cell[6]);
+		d.light = Color(cell[16], cell[17], cell[18]);
+		uint32_t used;
+		memcpy(&used, &cell[3], sizeof(used));
+		d.idle = frame - used;
+		found.push_back(d);
+	}
+	MutexLock lock(mutex);
+	debug_cells = found;
+	debug_cell_serial++;
 }
 
 void PhysXGIEffect::remove_settings(const ObjectID &p_node) {
@@ -2329,7 +2475,7 @@ PhysXGIEffect::~PhysXGIEffect() {
 				}
 			}
 		}
-		for (RID r : { linear_sampler, mip_sampler, nearest_sampler, data_buffer, primitive_buffer, node_buffer, cache_keys, cache_cells, geometry_buffer }) {
+		for (RID r : { linear_sampler, mip_sampler, nearest_sampler, data_buffer, primitive_buffer, node_buffer, cache_keys, cache_cells, geometry_buffer, debug_buffer, stats_buffer }) {
 			if (r.is_valid()) {
 				rd->free_rid(r);
 			}
@@ -2391,6 +2537,18 @@ bool PhysXGIEffect::_ensure(RenderingDevice *p_rd) {
 		cache_keys = p_rd->storage_buffer_create(zeros.size(), zeros);
 		cache_cells = p_rd->storage_buffer_create(CACHE_SLOTS * 5 * 4 * sizeof(float));
 	}
+	if (debug_buffer.is_null()) {
+		Vector<uint8_t> zeros;
+		zeros.resize(13 * 4 * sizeof(float));
+		zeros.fill(0);
+		debug_buffer = p_rd->storage_buffer_create(zeros.size(), zeros);
+	}
+	if (stats_buffer.is_null()) {
+		Vector<uint8_t> zeros;
+		zeros.resize(STAT_COUNT * sizeof(uint32_t));
+		zeros.fill(0);
+		stats_buffer = p_rd->storage_buffer_create(zeros.size(), zeros);
+	}
 	failed = false;
 	return true;
 }
@@ -2425,9 +2583,17 @@ void PhysXGIView::ensure(RenderingDevice *p_rd, const Size2i &p_frame) {
 	tf.height = trace_size.y;
 	trace = p_rd->texture_create(tf, RD::TextureView());
 	for (int i = 0; i < 2; i++) {
+		filtered[i] = p_rd->texture_create(tf, RD::TextureView());
+	}
+	// The histories in full floats: each frame moves them by a twentieth of the way to the new rays, and in half floats a
+	// step smaller than the format's spacing is lost (the store rounds it away). Near a hit fraction of 1, where the
+	// spacing is 1/2048, a history stopped about 1% short of what its rays showed and never got there: the sky's share
+	// of every surface that once saw it stayed (a room whose window shut kept glowing, a tunnel walked into from a sunlit
+	// room kept the room's light).
+	tf.format = RD::DATA_FORMAT_R32G32B32A32_SFLOAT;
+	for (int i = 0; i < 2; i++) {
 		accum[i] = p_rd->texture_create(tf, RD::TextureView());
 		moments[i] = p_rd->texture_create(tf, RD::TextureView());
-		filtered[i] = p_rd->texture_create(tf, RD::TextureView());
 	}
 	tf.format = RD::DATA_FORMAT_R32_SFLOAT;
 	for (int i = 0; i < 2; i++) {
@@ -2445,8 +2611,11 @@ void PhysXGIView::ensure(RenderingDevice *p_rd, const Size2i &p_frame) {
 	tf.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 	reflect_trace = p_rd->texture_create(tf, RD::TextureView());
 	for (int i = 0; i < 2; i++) {
-		reflect_accum[i] = p_rd->texture_create(tf, RD::TextureView());
 		reflect_filtered[i] = p_rd->texture_create(tf, RD::TextureView());
+	}
+	tf.format = RD::DATA_FORMAT_R32G32B32A32_SFLOAT; // a history: full floats, as above
+	for (int i = 0; i < 2; i++) {
+		reflect_accum[i] = p_rd->texture_create(tf, RD::TextureView());
 	}
 	// A new texture's memory isn't cleared on every driver (Vulkan hands back what was there, D3D12 mostly zeros): start
 	// them all black, so nothing a pass reads before it's been written (a neighbor, the other history) is garbage.
@@ -2534,6 +2703,17 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 	}
 	PhysXGIView &v = *view.ptr();
 	v.ensure(rd, size);
+	// A camera cut (PXTGI3D::reset_history): this view starts over, and once for all views, the cache too if asked.
+	if (v.history_serial != s.history_serial) {
+		v.history_serial = s.history_serial;
+		v.have_history = false;
+	}
+	if (history_serial != s.history_serial) {
+		history_serial = s.history_serial;
+		if (s.cache_reset && cache_keys.is_valid()) {
+			rd->buffer_clear(cache_keys, 0, CACHE_SLOTS * sizeof(uint32_t));
+		}
+	}
 	// No last frame yet (the first, or the first since the buffers were remade at a new size): Godot's image is a new
 	// texture then, never drawn into, and on Vulkan holds whatever its memory did. Read as the light at the rays' hits,
 	// that garbage would go into the radiance cache and spread from there for hundreds of frames; black instead.
@@ -2746,6 +2926,15 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 	}
 	data.probes[0] = s.probe_count;
 	data.probes[1] = s.emissive_candidates;
+	if (s.debug_view == 3) {
+		data.debug_ray[3] = 1;
+		rd->buffer_clear(stats_buffer, 0, STAT_COUNT * sizeof(uint32_t));
+	}
+	if (s.debug_view == 1) {
+		data.debug_ray[0] = CLAMP(int(s.debug_point.x * v.trace_size.x), 0, v.trace_size.x - 1);
+		data.debug_ray[1] = CLAMP(int(s.debug_point.y * v.trace_size.y), 0, v.trace_size.y - 1);
+		data.debug_ray[2] = 1;
+	}
 	for (int i = 0; i < s.probe_count; i++) {
 		const Transform3D &t = s.probe_to_local[i];
 		for (int k = 0; k < 3; k++) {
@@ -2834,10 +3023,28 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 	if (s.multi_bounce && s.primitive_count > 0) {
 		_dispatch(rd, PASS_CACHE, { sampled(0, nearest_sampler, depth), sampled(2, linear_sampler, color), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, primitive_buffer), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 5, node_buffer), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 6, cache_keys), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, cache_cells), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 10, geometry_buffer), sampled(11, linear_sampler, sky_map) }, Size2i(CACHE_ROW, CACHE_SLOTS / CACHE_ROW / 4), nullptr, 0);
 	}
-	_dispatch(rd, PASS_TRACE, { sampled(0, nearest_sampler, depth), sampled(1, nearest_sampler, normal), sampled(2, linear_sampler, color), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, v.trace), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, primitive_buffer), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 5, node_buffer), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 6, cache_keys), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, cache_cells), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 10, geometry_buffer), sampled(11, linear_sampler, sky_map) }, v.trace_size, nullptr, 0);
+	_dispatch(rd, PASS_TRACE, { sampled(0, nearest_sampler, depth), sampled(1, nearest_sampler, normal), sampled(2, linear_sampler, color), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, v.trace), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, primitive_buffer), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 5, node_buffer), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 6, cache_keys), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, cache_cells), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 10, geometry_buffer), sampled(11, linear_sampler, sky_map), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 13, debug_buffer), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 16, stats_buffer) }, v.trace_size, nullptr, 0);
+	// The debug views: read back here (stalling for the GPU: only while one is on). The cache's cells only now and then.
+	if (s.debug_view == 1) {
+		_read_debug_rays(rd, cam_transform);
+	} else if (s.debug_view == 2 && frame - debug_cells_read >= 15) {
+		debug_cells_read = frame;
+		_read_debug_cells(rd, cam_transform.origin);
+	}
 
-	int32_t history[4] = { v.have_history ? 1 : 0, 0, 0, 0 };
-	_dispatch(rd, PASS_TEMPORAL, { sampled(0, nearest_sampler, v.trace), sampled(1, linear_sampler, v.accum[prev]), sampled(2, nearest_sampler, v.accum_depth[prev]), sampled(3, nearest_sampler, depth), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, v.accum[v.current]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 5, v.accum_depth[v.current]), sampled(6, linear_sampler, v.moments[prev]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 7, v.moments[v.current]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 8, v.variance) }, v.trace_size, history, sizeof(history));
+	// The history settles to about 20 frames with the camera still, 6 once it moves at 1 m/s or turns at 45 degrees a
+	// second (by time, not frames, so the frame rate doesn't change it).
+	const uint64_t now_usec = OS::get_singleton()->get_ticks_usec();
+	float motion = 0.0f;
+	if (v.have_history && v.prev_time_usec > 0 && now_usec > v.prev_time_usec) {
+		const float dt = MAX((now_usec - v.prev_time_usec) / 1000000.0f, 1.0f / 1000.0f);
+		const float speed = cam_transform.origin.distance_to(v.prev_cam_transform.origin) / dt;
+		const float turn = cam_transform.basis.get_rotation_quaternion().angle_to(v.prev_cam_transform.basis.get_rotation_quaternion()) / dt;
+		motion = CLAMP(MAX(speed / 1.0f, turn / Math::deg_to_rad(45.0f)), 0.0f, 1.0f);
+	}
+	v.prev_time_usec = now_usec;
+	int32_t history[4] = { v.have_history ? 1 : 0, (int32_t)Math::round(Math::lerp(20.0f, 6.0f, motion)), 0, 0 };
+	_dispatch(rd, PASS_TEMPORAL, { sampled(0, nearest_sampler, v.trace), sampled(1, linear_sampler, v.accum[prev]), sampled(2, nearest_sampler, v.accum_depth[prev]), sampled(3, nearest_sampler, depth), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, v.accum[v.current]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 5, v.accum_depth[v.current]), sampled(6, linear_sampler, v.moments[prev]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 7, v.moments[v.current]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 8, v.variance), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 16, stats_buffer) }, v.trace_size, history, sizeof(history));
 
 	// Three filter passes, the taps 1, 2 and 4 texels apart.
 	RID light_in = v.accum[v.current];
@@ -2864,7 +3071,15 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 	}
 
 	int32_t out[4] = { out_size.x, out_size.y, v.reflect_size.x, v.reflect_size.y };
-	_dispatch(rd, PASS_RESOLVE, { sampled(0, nearest_sampler, light_in), sampled(1, nearest_sampler, v.accum_depth[v.current]), sampled(2, nearest_sampler, depth), sampled(3, nearest_sampler, normal), sampled(6, linear_sampler, color), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, ambient), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 5, reflection), sampled(7, nearest_sampler, reflections), sampled(8, nearest_sampler, v.reflect_depth[v.current]), sampled(12, mip_sampler, probe_atlas) }, out_size, out, sizeof(out));
+	_dispatch(rd, PASS_RESOLVE, { sampled(0, nearest_sampler, light_in), sampled(1, nearest_sampler, v.accum_depth[v.current]), sampled(2, nearest_sampler, depth), sampled(3, nearest_sampler, normal), sampled(6, linear_sampler, color), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, ambient), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 5, reflection), sampled(7, nearest_sampler, reflections), sampled(8, nearest_sampler, v.reflect_depth[v.current]), sampled(12, mip_sampler, probe_atlas), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 16, stats_buffer) }, out_size, out, sizeof(out));
+	if (s.debug_view == 3) {
+		const Vector<uint8_t> bytes = rd->buffer_get_data(stats_buffer);
+		if (bytes.size() >= STAT_COUNT * (int)sizeof(uint32_t)) {
+			MutexLock lock(mutex);
+			memcpy(debug_stats, bytes.ptr(), STAT_COUNT * sizeof(uint32_t));
+			debug_stat_serial++;
+		}
+	}
 
 	rd->capture_timestamp("PXTGI end");
 	v.have_history = true;

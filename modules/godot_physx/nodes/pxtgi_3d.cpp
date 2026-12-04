@@ -64,6 +64,7 @@
 #include "scene/resources/3d/sphere_shape_3d.h"
 #include "scene/resources/3d/world_3d.h"
 #include "scene/resources/material.h"
+#include "scene/resources/world_2d.h"
 
 #ifdef TOOLS_ENABLED
 #include "editor/scene/3d/node_3d_editor_plugin.h"
@@ -334,6 +335,7 @@ void PXTGI3D::_deactivate() {
 		return;
 	}
 	active = false;
+	_clear_debug();
 	set_process_internal(false);
 	set_physics_process_internal(false);
 	moved_poses.clear();
@@ -2061,6 +2063,10 @@ void PXTGI3D::_publish() {
 	s.max_distance = max_distance;
 	s.world_distance = world_ray_distance;
 	s.debug = debug;
+	s.debug_view = debug_view;
+	s.debug_point = debug_point;
+	s.history_serial = history_serial;
+	s.cache_reset = cache_reset;
 	s.multi_bounce = multi_bounce;
 	s.rays_per_texel = rays_per_texel;
 	s.emissive_candidates = emissive_candidates;
@@ -2300,9 +2306,13 @@ void PXTGI3D::_notification(int p_what) {
 			}
 			_publish();
 			PhysXGIEffect::install(get_world_3d().ptr(), get_viewport() ? get_viewport()->get_camera_3d() : nullptr);
+			if (debug_view != 0) {
+				_draw_debug();
+			}
 #ifdef TOOLS_ENABLED
-			// The editor draws only when something changes: keep it drawing until the GI has converged.
-			if (Engine::get_singleton()->is_editor_hint() && PhysXGIEffect::settling()) {
+			// The editor draws only when something changes: keep it drawing until the GI has converged (and while a debug
+			// view is on, which follows every frame).
+			if (Engine::get_singleton()->is_editor_hint() && (PhysXGIEffect::settling() || debug_view != 0)) {
 				Main::force_redraw();
 			}
 #endif
@@ -2377,6 +2387,13 @@ void PXTGI3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_reflection_roughness_cutoff"), &PXTGI3D::get_reflection_roughness_cutoff);
 	ClassDB::bind_method(D_METHOD("set_debug", "mode"), &PXTGI3D::set_debug);
 	ClassDB::bind_method(D_METHOD("get_debug"), &PXTGI3D::get_debug);
+	ClassDB::bind_method(D_METHOD("set_debug_view", "view"), &PXTGI3D::set_debug_view);
+	ClassDB::bind_method(D_METHOD("get_debug_view"), &PXTGI3D::get_debug_view);
+	ClassDB::bind_method(D_METHOD("set_debug_point", "point"), &PXTGI3D::set_debug_point);
+	ClassDB::bind_method(D_METHOD("get_debug_point"), &PXTGI3D::get_debug_point);
+	ClassDB::bind_method(D_METHOD("get_debug_rays"), &PXTGI3D::get_debug_rays);
+	ClassDB::bind_method(D_METHOD("reset_history", "cache"), &PXTGI3D::reset_history, DEFVAL(false));
+	ClassDB::bind_method(D_METHOD("get_debug_stats"), &PXTGI3D::get_debug_stats);
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "intensity", PROPERTY_HINT_RANGE, "0,4,0.01,or_greater"), "set_intensity", "get_intensity");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "max_distance", PROPERTY_HINT_RANGE, "0.1,20,0.1,or_greater"), "set_max_distance", "get_max_distance");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "world_ray_distance", PROPERTY_HINT_RANGE, "1,100,0.5,or_greater,suffix:m"), "set_world_ray_distance", "get_world_ray_distance");
@@ -2386,4 +2403,228 @@ void PXTGI3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "reflection_mode", PROPERTY_HINT_ENUM, "Godot,Screen Space,Traced,Traced + Probes"), "set_reflection_mode", "get_reflection_mode");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "reflection_roughness_cutoff", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_reflection_roughness_cutoff", "get_reflection_roughness_cutoff");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "debug", PROPERTY_HINT_ENUM, "Off,Last Frame,Round Trip,World Only,World Hits,World Position"), "set_debug", "get_debug");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "debug_view", PROPERTY_HINT_ENUM, "Off,Rays,Cache,Stats"), "set_debug_view", "get_debug_view");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "debug_point"), "set_debug_point", "get_debug_point");
+}
+
+Dictionary PXTGI3D::get_debug_stats() const {
+	uint32_t c[PhysXGIEffect::STAT_COUNT];
+	const uint64_t serial = PhysXGIEffect::get_debug_stats(c);
+	Dictionary d;
+	d["frame"] = (int64_t)serial;
+	d["rays"] = c[0];
+	d["ray_hit_fraction"] = c[0] > 0 ? double(c[1]) / c[0] : 0.0;
+	d["nan_texels"] = c[2];
+	d["texels"] = c[3];
+	d["fresh_hit_fraction"] = c[3] > 0 ? c[4] / (10000.0 * c[3]) : 0.0;
+	d["accum_hit_fraction"] = c[3] > 0 ? c[5] / (10000.0 * c[3]) : 0.0;
+	d["history_texels"] = c[6];
+	d["history_hit_fraction"] = c[6] > 0 ? c[7] / (10000.0 * c[6]) : 0.0;
+	d["fresh_light"] = c[3] > 0 ? c[8] / (10000.0 * c[3]) : 0.0;
+	d["accum_light"] = c[3] > 0 ? c[9] / (10000.0 * c[3]) : 0.0;
+	d["fresh_texels_missing"] = c[10];
+	d["accum_texels_missing"] = c[11];
+	d["pixels"] = c[12];
+	d["resolved_hit_fraction"] = c[12] > 0 ? c[13] / (1000.0 * c[12]) : 0.0;
+	d["resolved_pixels_missing"] = c[14];
+	return d;
+}
+
+void PXTGI3D::reset_history(bool p_cache) {
+	history_serial++;
+	cache_reset = p_cache;
+}
+
+TypedArray<Dictionary> PXTGI3D::get_debug_rays() const {
+	LocalVector<PhysXGIEffect::DebugRay> rays;
+	PhysXGIEffect::get_debug_rays(rays);
+	TypedArray<Dictionary> out;
+	for (const PhysXGIEffect::DebugRay &ray : rays) {
+		Dictionary d;
+		d["from"] = ray.from;
+		d["to"] = ray.to;
+		d["kind"] = ray.kind;
+		d["light"] = ray.light;
+		out.push_back(d);
+	}
+	return out;
+}
+
+void PXTGI3D::set_debug_view(int p_value) {
+	debug_view = CLAMP(p_value, 0, 3);
+	debug_ray_history.clear();
+	if (debug_view == 0) {
+		_clear_debug();
+	}
+}
+
+void PXTGI3D::_clear_debug() {
+	if (debug_mesh != nullptr) {
+		debug_mesh->queue_free();
+		debug_mesh = nullptr;
+	}
+	debug_lines.unref();
+	if (debug_canvas_item.is_valid()) {
+		RenderingServer::get_singleton()->free_rid(debug_canvas_item);
+		debug_canvas_item = RID();
+	}
+	debug_ray_history.clear();
+}
+
+// The debug views, drawn over everything (walls too, so a ray that goes through one shows). Rays: each of the debug
+// point's texel's rays over the last 16 frames, from its start to where it ended, colored by how it ended (green: hit a
+// surface on screen, yellow: hit a collision shape, cyan: left the scene, red: hit nothing within reach), its last fifth
+// in the light it brought back. Cache: each cell in use within 40 m, a small square facing its normal, in the light
+// leaving it; cells no ray has used for a second are drawn dim. In a running game they're drawn on the viewport's canvas
+// (exposure and glow would wash 3D lines out in a dark place); in the editor, as lines in the scene.
+void PXTGI3D::_draw_debug() {
+	struct Segment {
+		Vector3 a, b;
+		Color color;
+	};
+	struct Quad {
+		Vector3 q[4];
+		Color color;
+	};
+	LocalVector<Segment> segments;
+	LocalVector<Quad> quads;
+	auto tone = [](const Color &p_light) {
+		return Color(p_light.r / (1.0f + p_light.r), p_light.g / (1.0f + p_light.g), p_light.b / (1.0f + p_light.b));
+	};
+	if (debug_view == 3) {
+		// The stats view draws nothing (get_debug_stats() reads it).
+		if (debug_lines.is_valid()) {
+			debug_lines->clear_surfaces();
+		}
+		if (debug_canvas_item.is_valid()) {
+			RenderingServer::get_singleton()->canvas_item_clear(debug_canvas_item);
+		}
+		return;
+	}
+	if (debug_view == 1) {
+		LocalVector<PhysXGIEffect::DebugRay> rays;
+		const uint64_t serial = PhysXGIEffect::get_debug_rays(rays);
+		if (serial != debug_serial) {
+			debug_serial = serial;
+			for (const PhysXGIEffect::DebugRay &ray : rays) {
+				debug_ray_history.push_back(ray);
+			}
+			while (debug_ray_history.size() > 64) {
+				debug_ray_history.remove_at(0);
+			}
+		}
+		static const Color kinds[4] = { Color(0.2f, 1.0f, 0.2f), Color(1.0f, 0.9f, 0.1f), Color(0.1f, 0.9f, 1.0f), Color(1.0f, 0.15f, 0.1f) };
+		for (const PhysXGIEffect::DebugRay &ray : debug_ray_history) {
+			const Vector3 tail = ray.from.lerp(ray.to, 0.8f);
+			segments.push_back({ ray.from, tail, kinds[CLAMP(ray.kind, 0, 3)] });
+			segments.push_back({ tail, ray.to, tone(ray.light) });
+		}
+		if (!debug_ray_history.is_empty()) {
+			// The texel's surface point: a small white cross.
+			const Vector3 o = debug_ray_history[debug_ray_history.size() - 1].from;
+			for (int a = 0; a < 3; a++) {
+				Vector3 d;
+				d[a] = 0.05f;
+				segments.push_back({ o - d, o + d, Color(1, 1, 1) });
+			}
+		}
+	} else if (debug_view == 2) {
+		LocalVector<PhysXGIEffect::DebugCell> cells;
+		PhysXGIEffect::get_debug_cells(cells);
+		// Scaled so the brightest cells (the 95th percentile) are white: what matters is where light is, relative to the rest.
+		LocalVector<float> lums;
+		for (const PhysXGIEffect::DebugCell &cell : cells) {
+			lums.push_back(cell.light.get_luminance());
+		}
+		lums.sort();
+		const float bright = lums.is_empty() ? 1.0f : MAX(lums[uint32_t(lums.size() * 0.95f)], 1e-6f);
+		for (const PhysXGIEffect::DebugCell &cell : cells) {
+			const Vector3 n = cell.normal.normalized();
+			const Vector3 t = n.cross(Math::abs(n.y) < 0.99f ? Vector3(0, 1, 0) : Vector3(1, 0, 0)).normalized() * 0.02f;
+			const Vector3 b = n.cross(t);
+			const Vector3 c = cell.position + n * 0.01f;
+			Color color = (cell.light / bright).clamp();
+			if (cell.idle > 60) {
+				color = color * 0.3f;
+			}
+			color.a = 1.0f;
+			quads.push_back({ { c - t - b, c + t - b, c + t + b, c - t + b }, color });
+		}
+	}
+
+	RenderingServer *rs = RenderingServer::get_singleton();
+	Camera3D *camera = get_viewport() ? get_viewport()->get_camera_3d() : nullptr;
+	if (!Engine::get_singleton()->is_editor_hint() && camera != nullptr) {
+		if (!debug_canvas_item.is_valid()) {
+			debug_canvas_item = rs->canvas_item_create();
+			rs->canvas_item_set_parent(debug_canvas_item, get_viewport()->find_world_2d()->get_canvas());
+			rs->canvas_item_set_z_index(debug_canvas_item, RSE::CANVAS_ITEM_Z_MAX);
+		}
+		rs->canvas_item_clear(debug_canvas_item);
+		// A point's place on the screen; a segment reaching behind the camera is cut at its near plane.
+		const Transform3D to_view = camera->get_camera_transform().affine_inverse();
+		const float near_z = -camera->get_near() - 0.01f;
+		auto clip = [&](Vector3 &r_a, Vector3 &r_b) {
+			const float za = to_view.xform(r_a).z;
+			const float zb = to_view.xform(r_b).z;
+			if (za > near_z && zb > near_z) {
+				return false;
+			}
+			if (za > near_z) {
+				r_a = r_a.lerp(r_b, (za - near_z) / (za - zb));
+			} else if (zb > near_z) {
+				r_b = r_b.lerp(r_a, (zb - near_z) / (zb - za));
+			}
+			return true;
+		};
+		for (Segment &seg : segments) {
+			if (clip(seg.a, seg.b)) {
+				rs->canvas_item_add_line(debug_canvas_item, camera->unproject_position(seg.a), camera->unproject_position(seg.b), seg.color, 2.0f);
+			}
+		}
+		// Cells as 4 pixel dots at their centers (squares their real size cover the view).
+		for (const Quad &quad : quads) {
+			const Vector3 center = (quad.q[0] + quad.q[2]) * 0.5f;
+			if (!camera->is_position_behind(center)) {
+				rs->canvas_item_add_rect(debug_canvas_item, Rect2(camera->unproject_position(center) - Vector2(2, 2), Vector2(4, 4)), quad.color);
+			}
+		}
+		return;
+	}
+	if (debug_mesh == nullptr) {
+		debug_lines.instantiate();
+		debug_mesh = memnew(MeshInstance3D);
+		debug_mesh->set_mesh(debug_lines);
+		debug_mesh->set_as_top_level(true);
+		debug_mesh->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+		Ref<StandardMaterial3D> material;
+		material.instantiate();
+		material->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+		material->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
+		material->set_flag(BaseMaterial3D::FLAG_DISABLE_DEPTH_TEST, true);
+		material->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+		debug_mesh->set_material_override(material);
+		add_child(debug_mesh, false, INTERNAL_MODE_BACK);
+		debug_mesh->set_global_transform(Transform3D());
+	}
+	debug_lines->clear_surfaces();
+	if (!segments.is_empty()) {
+		debug_lines->surface_begin(Mesh::PRIMITIVE_LINES);
+		for (const Segment &seg : segments) {
+			debug_lines->surface_set_color(seg.color);
+			debug_lines->surface_add_vertex(seg.a);
+			debug_lines->surface_add_vertex(seg.b);
+		}
+		debug_lines->surface_end();
+	}
+	if (!quads.is_empty()) {
+		debug_lines->surface_begin(Mesh::PRIMITIVE_TRIANGLES);
+		for (const Quad &quad : quads) {
+			debug_lines->surface_set_color(quad.color);
+			for (int i : { 0, 1, 2, 0, 2, 3 }) {
+				debug_lines->surface_add_vertex(quad.q[i]);
+			}
+		}
+		debug_lines->surface_end();
+	}
 }

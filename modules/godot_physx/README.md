@@ -1773,7 +1773,7 @@ For deterministic lockstep multiplayer, use the Jolt backend.
   ([#22](https://github.com/uno1982/godot/issues/22)).
 - **Re-adding bodies or areas to a space** (moving them between worlds,
   toggling them in and out of the tree) puts them back one actor at a time,
-  and a sleeping body comes back awake
+  which adds up with thousands of them
   ([#35](https://github.com/uno1982/godot/issues/35)).
 - **`PhysXSkyAtmosphere3D`:** on the Mobile renderer with MSAA, compositor
   effects get no depth, so the aerial perspective and the depth-aware clouds

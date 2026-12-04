@@ -1765,6 +1765,20 @@ For deterministic lockstep multiplayer, use the Jolt backend.
   ([#28](https://github.com/uno1982/godot/issues/28); use Mesh mode in VR).
   The light shafts, lens effects, Flow gas and screen-space fluid surface are
   per eye.
+- **Not yet implemented:** articulations (`PxArticulation`), per-actor solver
+  iteration counts and PhysX collision groups
+  ([#8](https://github.com/uno1982/godot/issues/8)).
+- **Concave (trimesh) collision is cooked on the main thread** when the shape
+  is created: a large mesh holds up that frame
+  ([#22](https://github.com/uno1982/godot/issues/22)).
+- **Re-adding bodies or areas to a space** (moving them between worlds,
+  toggling them in and out of the tree) puts them back one actor at a time,
+  and a sleeping body comes back awake
+  ([#35](https://github.com/uno1982/godot/issues/35)).
+- **`PhysXSkyAtmosphere3D`:** on the Mobile renderer with MSAA, compositor
+  effects get no depth, so the aerial perspective and the depth-aware clouds
+  (`cloud_depth_aware`) draw nothing there. In the editor, split 3D views share
+  one volumetric cloud trace (the last-used view's camera).
 - Windows and Linux x86-64 are the platforms built and tested. Android arm64
   builds CPU-only (see [Android](#android-arm64-cpu-only)) and has been run on an
   emulator and one low-end tablet so far.

@@ -148,6 +148,9 @@
 		<member name="smoke_ramp" type="Gradient" setter="set_smoke_ramp" getter="get_smoke_ramp">
 			The smoke's color by temperature, from [code]0[/code] to [member temperature_range] -- e.g. black soot near a fire turning light gray as it cools. Empty uses [member smoke_color] at every temperature. Alpha is ignored (opacity comes from the smoke itself).
 		</member>
+		<member name="transparent_sorting" type="int" setter="set_transparent_sorting" getter="get_transparent_sorting" enum="PhysXFlow3D.TransparentSorting" default="0">
+			How the gas sorts with transparent geometry (force fields, glass, transparent flames). [constant TRANSPARENT_SORTING_NONE] draws it over all of it, [constant TRANSPARENT_SORTING_GAS_DEPTH] cuts it at the depth where the gas turns mostly opaque, [constant TRANSPARENT_SORTING_SPLIT] sorts it against the transparent surfaces themselves. A [PhysXParticleFluid3D]'s screen-space liquid is drawn in the transparent pass, so it covers gas in front of it in either sorting mode: leave this at [constant TRANSPARENT_SORTING_NONE] where gas burns or drifts over a liquid.
+		</member>
 		<member name="temperature_range" type="float" setter="set_temperature_range" getter="get_temperature_range" default="2.0">
 			The temperature at the end of [member heat_ramp].
 		</member>
@@ -170,6 +173,15 @@
 		</constant>
 		<constant name="SCATTERING_SHADOW_SPOT" value="2" enum="ScatteringShadowFlags" is_bitfield="true">
 			[SpotLight3D] shadows block their glow in the gas.
+		</constant>
+		<constant name="TRANSPARENT_SORTING_NONE" value="0" enum="TransparentSorting">
+			The gas is drawn after transparent geometry, over all of it. The cheapest.
+		</constant>
+		<constant name="TRANSPARENT_SORTING_GAS_DEPTH" value="1" enum="TransparentSorting">
+			The gas is drawn before transparent geometry and writes its depth where it turns mostly opaque (half of what's behind it hidden): a transparent object in front of the gas draws over it, one behind dense gas is hidden by it. Right for transparent objects well in front of or behind the gas; one inside it is cut off sharply at that depth, and one behind thin gas draws over that gas. Costs a march of the gas per pixel (about 0.15 ms at 1080p on an RTX 5070 in [code]force_field.tscn[/code]).
+		</constant>
+		<constant name="TRANSPARENT_SORTING_SPLIT" value="2" enum="TransparentSorting">
+			The gas is split at the nearest transparent surface: the gas in front of it is drawn over it, the gas behind it under it, so a force field with fire wrapping round it or glass inside smoke fades smoothly. Transparent materials it sorts against must write depth ([member BaseMaterial3D.depth_draw_mode] [constant BaseMaterial3D.DEPTH_DRAW_ALWAYS], or [code]depth_draw_always[/code] in a shader); one that doesn't is treated as behind all the gas. A double-sided shell (a force field) can write its near side's depth from a depth-only [member Material.next_pass] with [code]cull_back[/code], given a higher [member Material.render_priority] so it draws after the shell (drawn first, it would hide the shell's far side). Transparent geometry behind gas that's all but opaque is hidden by it; elsewhere it sorts one layer: where transparent surfaces overlap, all of them are taken to be at the nearest one's depth. Its transparency is read from the frame's alpha, which [code]blend_mix[/code] and [code]blend_premul_alpha[/code] materials keep right; for added light use [code]blend_premul_alpha[/code] with [code]ALPHA = 0.0[/code] (the same look as [code]blend_add[/code], which would add to the alpha). Costs the gas marched twice, two marches of its own and a few full-screen passes (about 1.35 ms at 1080p on an RTX 5070 in [code]force_field.tscn[/code]).
 		</constant>
 	</constants>
 </class>

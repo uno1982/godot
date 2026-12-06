@@ -30,6 +30,7 @@
 
 #include "flow_scatter_rd.h"
 
+#include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
@@ -41,6 +42,7 @@ namespace {
 const char *PARAMS_BLOCK = R"(
 layout(set = 0, binding = 5, std140) uniform Params {
 	mat4 inv_view_projection; // clip -> world meters
+	mat4 view_projection; // world meters -> clip
 	vec4 camera; // xyz meters; w: units per meter
 	uvec4 level[10]; // NvFlowSparseLevelParams
 	vec4 block_size; // Flow units; w: step scale (cells)
@@ -50,7 +52,8 @@ layout(set = 0, binding = 5, std140) uniform Params {
 	vec4 albedo; // rgb; w: strength
 	vec4 misc; // x: sigma per meter per unit smoke, y: anisotropy, z: shadow reach (m), w: 1 = sample light shadows
 	ivec4 size; // xy: the frame; zw: the scattering texture (the frame / res.x)
-	ivec4 res; // x: frame pixels per scattering texel, each way
+	ivec4 res; // x: frame pixels per scattering texel, each way; y: the gas depth pass's output (0: depth, 1: transmittance);
+	           // z: the gas depth's transmittance, in thousandths
 } p;
 
 // The world distance (meters) to what a frame pixel shows (reverse Z: 0 is the far plane).
@@ -64,40 +67,18 @@ float scene_distance(ivec2 frame_px, float depth) {
 }
 )";
 
-const char *SCATTER_SHADER = R"(
-#[compute]
-#version 450
-
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-@PARAMS_BLOCK@
-
+// Flow's sparse density (bindings 0 and 1 in each pass that marches it), spliced in where a pass has @SPARSE_DECLS@,
+// and its lookups (after the params block), where it has @SPARSE_LOOKUP@.
+const char *SPARSE_DECLS = R"(
 // Flow's density atlas (r: temperature, b: sun light, a: smoke) and its
 // sparse table; see NvFlowShader.hlsli for the lookups ported below.
 layout(set = 0, binding = 0) uniform sampler3D density_tex;
 layout(set = 0, binding = 1, std430) restrict readonly buffer Table {
 	uint table_data[];
 };
-layout(set = 0, binding = 2) uniform sampler2D depth_tex;
-// The scattered light (rgb) and the scene distance its texel stands for (a,
-// meters), at the scattering resolution; the upsample pass adds it to the frame.
-layout(set = 0, binding = 3, rgba16f) uniform restrict writeonly image2D scatter_img;
+)";
 
-struct Light {
-	vec4 position_range;
-	vec4 color_decay;
-	vec4 direction_cutoff;
-	vec4 spot;
-	mat4 shadow_matrix;
-	vec4 atlas_rect;
-	vec4 shadow; // x: opacity, y: bias, zw: omni flip offset
-};
-layout(set = 0, binding = 4, std430) restrict readonly buffer Lights {
-	Light lights[];
-};
-
-// Godot's shadow atlas (omni: dual paraboloid; spot: projected).
-layout(set = 0, binding = 6) uniform sampler2D shadow_atlas;
-
+const char *SPARSE_LOOKUP = R"(
 #define BLOCK_DIM_BITS (p.level[1].xyz)
 #define TABLE_DIM_LESS_ONE (p.level[2].xyz)
 #define TABLE_DIM_BITS_X (p.level[3].x)
@@ -167,6 +148,38 @@ bool intersect_box(vec3 ro, vec3 rd_inv, vec3 bmin, vec3 bmax, out float t0, out
 	return t1 > max(t0, 0.0);
 }
 
+)";
+
+const char *SCATTER_SHADER = R"(
+#[compute]
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+@PARAMS_BLOCK@
+
+@SPARSE_DECLS@
+layout(set = 0, binding = 2) uniform sampler2D depth_tex;
+// The scattered light (rgb) and the scene distance its texel stands for (a,
+// meters), at the scattering resolution; the upsample pass adds it to the frame.
+layout(set = 0, binding = 3, rgba16f) uniform restrict writeonly image2D scatter_img;
+
+struct Light {
+	vec4 position_range;
+	vec4 color_decay;
+	vec4 direction_cutoff;
+	vec4 spot;
+	mat4 shadow_matrix;
+	vec4 atlas_rect;
+	vec4 shadow; // x: opacity, y: bias, zw: omni flip offset
+};
+layout(set = 0, binding = 4, std430) restrict readonly buffer Lights {
+	Light lights[];
+};
+
+// Godot's shadow atlas (omni: dual paraboloid; spot: projected).
+layout(set = 0, binding = 6) uniform sampler2D shadow_atlas;
+
+@SPARSE_LOOKUP@
 // Soft edge of a shadow in the gas, as Godot's volumetric fog (INV_FOG_FADE).
 const float SHADOW_FADE = 10.0;
 
@@ -356,6 +369,117 @@ void main() {
 }
 )";
 
+// Where the gas in front of each pixel turns mostly opaque, as Flow's own ray marcher sees it (each step's opacity
+// min(smoke, 1) x (1 - exp(-attenuation x step))): the depth there (clip space, reverse Z), or 0 where the gas never
+// gets that thick before the scene. Written into the frame's depth before transparent geometry, so transparent objects
+// behind dense gas are hidden by it and those in front draw over it.
+const char *GAS_DEPTH_SHADER = R"(
+#[compute]
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+@PARAMS_BLOCK@
+@SPARSE_DECLS@
+layout(set = 0, binding = 2) uniform sampler2D depth_tex;
+layout(set = 0, binding = 3, r32f) uniform restrict writeonly image2D gas_depth_img;
+@SPARSE_LOOKUP@
+
+// out: the depth where the gas turns mostly opaque (p.res.y 0), or how much of what's behind it the gas up to the
+// scene lets through (p.res.y 1: Transparent Sorting Split, the gas in front of a transparent surface).
+float gas_depth(ivec2 px, float depth) {
+	bool transmittance_out = p.res.y == 1;
+	// The gas is solid for sorting where less than this much of what's behind it shows through.
+	float opaque_transmittance = float(p.res.z) * 0.001;
+	float none = transmittance_out ? 1.0 : 0.0;
+	float upm = p.camera.w;
+	vec2 uv = (vec2(px) + 0.5) / vec2(p.size.xy);
+	vec4 near_h = p.inv_view_projection * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
+	vec4 far_h = p.inv_view_projection * vec4(uv * 2.0 - 1.0, max(depth, 1e-7), 1.0);
+	vec3 cam = p.camera.xyz * upm;
+	vec3 hit = far_h.xyz / far_h.w * upm;
+	vec3 dir = hit - near_h.xyz / near_h.w * upm;
+	float dir_len = length(dir);
+	if (dir_len <= 0.0) {
+		return none;
+	}
+	dir /= dir_len;
+	float scene_t = depth > 1e-7 ? length(hit - cam) : 1e20;
+	vec3 rd_inv = 1.0 / dir;
+	float t0;
+	float t1;
+	if (!intersect_box(cam, rd_inv, p.world_min.xyz, p.world_max.xyz, t0, t1)) {
+		return none;
+	}
+	t0 = max(t0, 0.0);
+	t1 = min(t1, scene_t);
+	if (t1 <= t0) {
+		return none;
+	}
+	vec3 block = p.block_size.xyz;
+	vec3 cell = block / vec3(p.level[0].xyz + 1u);
+	vec3 cell_inv = 1.0 / cell;
+	float step_len = min(min(cell.x, cell.y), cell.z) * p.block_size.w;
+	float step_alpha = 1.0 - exp(-p.misc.x / upm * step_len);
+	Accessor acc;
+	acc.location = ivec4(0x40000000);
+	acc.valid = false;
+	float transmittance = 1.0;
+	float t = t0 + step_len * 0.5;
+	for (int i = 0; i < p.counts.w && t < t1; i++) {
+		vec3 pos = cam + dir * t;
+		float smoke;
+		if (!smoke_at(pos, cell_inv, acc, smoke)) {
+			vec3 bmin = vec3(acc.location.xyz) * block;
+			float b0;
+			float b1;
+			intersect_box(cam, rd_inv, bmin, bmin + block, b0, b1);
+			t = max(b1, t) + step_len * 0.5;
+			continue;
+		}
+		transmittance *= 1.0 - min(smoke, 1.0) * step_alpha;
+		if (transmittance_out) {
+			if (transmittance < 0.001) {
+				return 0.0;
+			}
+		} else if (transmittance < opaque_transmittance) {
+			vec4 clip = p.view_projection * vec4(pos / upm, 1.0);
+			return clamp(clip.z / clip.w, 1e-6, 1.0);
+		}
+		t += step_len;
+	}
+	return transmittance_out ? transmittance : 0.0;
+}
+
+void main() {
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	if (px.x >= p.size.x || px.y >= p.size.y) {
+		return;
+	}
+	imageStore(gas_depth_img, px, vec4(gas_depth(px, texelFetch(depth_tex, px, 0).r)));
+}
+)";
+
+// Puts the gas depth into the frame's depth target: a compute pass can't write a depth attachment, a fullscreen
+// triangle with gl_FragDepth can. The depth test keeps whatever is nearer (another flow's gas).
+const char *GAS_DEPTH_WRITE_SHADER = R"(
+#[vertex]
+#version 450
+void main() {
+	vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+	gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+#[fragment]
+#version 450
+layout(set = 0, binding = 0) uniform sampler2D gas_depth;
+void main() {
+	float d = texelFetch(gas_depth, ivec2(gl_FragCoord.xy), 0).r;
+	if (d <= 0.0) {
+		discard;
+	}
+	gl_FragDepth = d;
+}
+)";
+
 // Adds the scattered light to the frame. At a reduced scattering resolution
 // each frame pixel blends its four nearest texels, but trusts a texel less the
 // further its scene distance is from the pixel's own -- so the glow behind a
@@ -414,12 +538,12 @@ void main() {
 }
 )";
 
-constexpr uint32_t PARAMS_WORDS = 16 + 4 + 40 + 4 * 8;
+constexpr uint32_t PARAMS_WORDS = 16 + 16 + 4 + 40 + 4 * 8;
 
 RID compile(RenderingDevice *p_rd, const char *p_source, const char *p_name) {
 	Ref<RDShaderFile> file;
 	file.instantiate();
-	const String source = String(p_source).replace("@PARAMS_BLOCK@", PARAMS_BLOCK);
+	const String source = String(p_source).replace("@PARAMS_BLOCK@", PARAMS_BLOCK).replace("@SPARSE_DECLS@", SPARSE_DECLS).replace("@SPARSE_LOOKUP@", SPARSE_LOOKUP);
 	ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(source) != OK, RID(), vformat("PhysXFlow3D: light scattering %s shader failed to compile.", p_name));
 	Ref<RDShaderSPIRV> spirv = file->get_spirv();
 	ERR_FAIL_COND_V(spirv.is_null(), RID());
@@ -466,6 +590,64 @@ bool FlowScatterRD::_ensure(RenderingDevice *p_rd) {
 	return true;
 }
 
+void FlowScatterRD::_update_params(RenderingDevice *p_rd, const FlowBackend::ScatterSource &p_source, const Params &p_params, int p_light_count, const RID &p_shadow_atlas, const Size2i &p_size, const Size2i &p_low, int p_res, int p_mode) {
+	uint32_t words[PARAMS_WORDS] = {};
+	float *f = reinterpret_cast<float *>(words);
+	int32_t *iw = reinterpret_cast<int32_t *>(words);
+	uint32_t w = 0;
+	for (int c = 0; c < 4; c++) {
+		for (int r = 0; r < 4; r++) {
+			f[w++] = (float)p_params.inv_view_projection.columns[c][r];
+		}
+	}
+	for (int c = 0; c < 4; c++) {
+		for (int r = 0; r < 4; r++) {
+			f[w++] = (float)p_params.view_projection.columns[c][r];
+		}
+	}
+	f[w++] = (float)p_params.camera_position.x;
+	f[w++] = (float)p_params.camera_position.y;
+	f[w++] = (float)p_params.camera_position.z;
+	f[w++] = FlowBackend::UNITS_PER_METER;
+	for (int i = 0; i < 40; i++) {
+		words[w++] = p_source.level[i];
+	}
+	f[w++] = p_source.block_size_world[0];
+	f[w++] = p_source.block_size_world[1];
+	f[w++] = p_source.block_size_world[2];
+	f[w++] = MAX(p_params.step_scale, 0.25f);
+	iw[w++] = p_source.layer_and_level;
+	iw[w++] = p_light_count;
+	iw[w++] = MAX(p_params.shadow_steps, 0);
+	iw[w++] = MAX(p_params.max_steps, 1);
+	for (int i = 0; i < 3; i++) {
+		f[w++] = p_source.world_min[i];
+	}
+	w++;
+	for (int i = 0; i < 3; i++) {
+		f[w++] = p_source.world_max[i];
+	}
+	w++;
+	f[w++] = p_params.color[0];
+	f[w++] = p_params.color[1];
+	f[w++] = p_params.color[2];
+	f[w++] = p_params.strength;
+	f[w++] = p_params.sigma;
+	f[w++] = CLAMP(p_params.anisotropy, -0.95f, 0.95f);
+	f[w++] = MAX(p_params.shadow_reach, 0.01f);
+	f[w++] = (p_params.shadows && p_shadow_atlas.is_valid()) ? 1.0f : 0.0f;
+	iw[w++] = p_size.x;
+	iw[w++] = p_size.y;
+	iw[w++] = p_low.x;
+	iw[w++] = p_low.y;
+	iw[w++] = p_res;
+	iw[w++] = p_mode;
+	iw[w++] = (int32_t)Math::round(CLAMP(p_params.opaque_transmittance, 0.0f, 1.0f) * 1000.0f);
+	w += 1;
+	ERR_FAIL_COND(w != PARAMS_WORDS);
+	p_rd->buffer_update(params_buffer, 0, sizeof(words), words);
+}
+
 void FlowScatterRD::run(RenderingDevice *p_rd, const FlowBackend::ScatterSource &p_source, const Params &p_params, const Light *p_lights, int p_light_count, const RID &p_depth, const RID &p_color, const RID &p_shadow_atlas, const Size2i &p_size) {
 	if (!p_source.valid || p_light_count <= 0 || p_size.x <= 0 || p_size.y <= 0 || !_ensure(p_rd)) {
 		return;
@@ -487,54 +669,7 @@ void FlowScatterRD::run(RenderingDevice *p_rd, const FlowBackend::ScatterSource 
 		scatter_size = low;
 	}
 
-	uint32_t words[PARAMS_WORDS] = {};
-	float *f = reinterpret_cast<float *>(words);
-	int32_t *iw = reinterpret_cast<int32_t *>(words);
-	uint32_t w = 0;
-	for (int c = 0; c < 4; c++) {
-		for (int r = 0; r < 4; r++) {
-			f[w++] = (float)p_params.inv_view_projection.columns[c][r];
-		}
-	}
-	f[w++] = (float)p_params.camera_position.x;
-	f[w++] = (float)p_params.camera_position.y;
-	f[w++] = (float)p_params.camera_position.z;
-	f[w++] = FlowBackend::UNITS_PER_METER;
-	for (int i = 0; i < 40; i++) {
-		words[w++] = p_source.level[i];
-	}
-	f[w++] = p_source.block_size_world[0];
-	f[w++] = p_source.block_size_world[1];
-	f[w++] = p_source.block_size_world[2];
-	f[w++] = MAX(p_params.step_scale, 0.25f);
-	iw[w++] = p_source.layer_and_level;
-	iw[w++] = count;
-	iw[w++] = MAX(p_params.shadow_steps, 0);
-	iw[w++] = MAX(p_params.max_steps, 1);
-	for (int i = 0; i < 3; i++) {
-		f[w++] = p_source.world_min[i];
-	}
-	w++;
-	for (int i = 0; i < 3; i++) {
-		f[w++] = p_source.world_max[i];
-	}
-	w++;
-	f[w++] = p_params.color[0];
-	f[w++] = p_params.color[1];
-	f[w++] = p_params.color[2];
-	f[w++] = p_params.strength;
-	f[w++] = p_params.sigma;
-	f[w++] = CLAMP(p_params.anisotropy, -0.95f, 0.95f);
-	f[w++] = MAX(p_params.shadow_reach, 0.01f);
-	f[w++] = (p_params.shadows && p_shadow_atlas.is_valid()) ? 1.0f : 0.0f;
-	iw[w++] = p_size.x;
-	iw[w++] = p_size.y;
-	iw[w++] = low.x;
-	iw[w++] = low.y;
-	iw[w++] = res;
-	w += 3;
-	ERR_FAIL_COND(w != PARAMS_WORDS);
-	p_rd->buffer_update(params_buffer, 0, sizeof(words), words);
+	_update_params(p_rd, p_source, p_params, count, p_shadow_atlas, p_size, low, res, 0);
 	p_rd->buffer_update(lights_buffer, 0, count * sizeof(Light), p_lights);
 
 	LocalVector<RD::Uniform> uniforms;
@@ -570,11 +705,106 @@ void FlowScatterRD::run(RenderingDevice *p_rd, const FlowBackend::ScatterSource 
 	p_rd->free_rid(up_set);
 }
 
+bool FlowScatterRD::_ensure_depth(RenderingDevice *p_rd) {
+	if (depth_pipeline.is_valid() && depth_write_shader.is_valid()) {
+		return true;
+	}
+	if (depth_failed || !_ensure(p_rd)) {
+		return false;
+	}
+	depth_failed = true;
+	depth_shader = compile(p_rd, GAS_DEPTH_SHADER, "gas depth");
+	ERR_FAIL_COND_V(!depth_shader.is_valid(), false);
+	depth_pipeline = p_rd->compute_pipeline_create(depth_shader);
+	ERR_FAIL_COND_V(!depth_pipeline.is_valid(), false);
+	Ref<RDShaderFile> file;
+	file.instantiate();
+	ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(GAS_DEPTH_WRITE_SHADER) != OK, false, "PhysXFlow3D: gas depth write shader failed to compile.");
+	depth_write_shader = p_rd->shader_create_from_spirv(file->get_spirv_stages());
+	ERR_FAIL_COND_V(!depth_write_shader.is_valid(), false);
+	depth_failed = false;
+	return true;
+}
+
+bool FlowScatterRD::_march_gas(RenderingDevice *p_rd, const FlowBackend::ScatterSource &p_source, const Params &p_params, const RID &p_depth, const Size2i &p_size, int p_mode) {
+	if (!p_source.valid || p_size.x <= 0 || p_size.y <= 0 || !_ensure_depth(p_rd)) {
+		return false;
+	}
+	if (!depth_texture.is_valid() || depth_size != p_size) {
+		if (depth_texture.is_valid()) {
+			p_rd->free_rid(depth_texture);
+		}
+		RD::TextureFormat tf;
+		tf.format = RD::DATA_FORMAT_R32_SFLOAT;
+		tf.width = p_size.x;
+		tf.height = p_size.y;
+		tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+		depth_texture = p_rd->texture_create(tf, RD::TextureView());
+		ERR_FAIL_COND_V(!depth_texture.is_valid(), false);
+		depth_size = p_size;
+	}
+	_update_params(p_rd, p_source, p_params, 0, RID(), p_size, p_size, 1, p_mode);
+
+	LocalVector<RD::Uniform> uniforms;
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, RID::from_uint64(p_source.density_rid) })));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, RID::from_uint64(p_source.table_rid)));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 2, Vector<RID>({ point_sampler, p_depth })));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, depth_texture));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 5, params_buffer));
+	const RID set = p_rd->uniform_set_create(uniforms, depth_shader, 0);
+	ERR_FAIL_COND_V(!set.is_valid(), false);
+	const RD::ComputeListID list = p_rd->compute_list_begin();
+	p_rd->compute_list_bind_compute_pipeline(list, depth_pipeline);
+	p_rd->compute_list_bind_uniform_set(list, set, 0);
+	p_rd->compute_list_dispatch(list, (p_size.x + 7) / 8, (p_size.y + 7) / 8, 1);
+	p_rd->compute_list_end();
+	p_rd->free_rid(set);
+	return true;
+}
+
+RID FlowScatterRD::transmittance(RenderingDevice *p_rd, const FlowBackend::ScatterSource &p_source, const Params &p_params, const RID &p_depth, const Size2i &p_size) {
+	return _march_gas(p_rd, p_source, p_params, p_depth, p_size, 1) ? depth_texture : RID();
+}
+
+void FlowScatterRD::write_depth(RenderingDevice *p_rd, const FlowBackend::ScatterSource &p_source, const Params &p_params, const RID &p_depth, const RID &p_depth_target, const Size2i &p_size) {
+	if (!p_depth_target.is_valid() || !_march_gas(p_rd, p_source, p_params, p_depth, p_size, 0)) {
+		return;
+	}
+	// Depth only: no color attachment, so nothing but depth can be written.
+	const RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache(p_depth_target);
+	ERR_FAIL_COND(!framebuffer.is_valid());
+	const RD::FramebufferFormatID format = p_rd->framebuffer_get_format(framebuffer);
+	RID *write_pipeline = depth_write_pipelines.getptr(format);
+	if (write_pipeline == nullptr) {
+		RD::PipelineMultisampleState multisample;
+		multisample.sample_count = p_rd->framebuffer_format_get_texture_samples(format);
+		RD::PipelineDepthStencilState depth_state;
+		depth_state.enable_depth_test = true;
+		depth_state.enable_depth_write = true;
+		depth_state.depth_compare_operator = RD::COMPARE_OP_GREATER; // reverse Z: keep the nearer
+		const RID created = p_rd->render_pipeline_create(depth_write_shader, format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), multisample, depth_state, RD::PipelineColorBlendState());
+		ERR_FAIL_COND(!created.is_valid());
+		write_pipeline = &depth_write_pipelines.insert(format, created)->value;
+	}
+	const RID write_set = p_rd->uniform_set_create(Vector<RD::Uniform>({ RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ point_sampler, depth_texture })) }), depth_write_shader, 0);
+	ERR_FAIL_COND(!write_set.is_valid());
+	const RD::DrawListID draw = p_rd->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL);
+	p_rd->draw_list_bind_render_pipeline(draw, *write_pipeline);
+	p_rd->draw_list_bind_uniform_set(draw, write_set, 0);
+	p_rd->draw_list_draw(draw, false, 1, 3);
+	p_rd->draw_list_end();
+	p_rd->free_rid(write_set);
+}
+
 void FlowScatterRD::free(RenderingDevice *p_rd) {
 	if (p_rd == nullptr) {
 		return;
 	}
-	for (RID *r : { &pipeline, &shader, &upsample_pipeline, &upsample_shader, &scatter_texture, &linear_sampler, &point_sampler, &shadow_sampler, &params_buffer, &lights_buffer }) {
+	for (const KeyValue<int64_t, RID> &kv : depth_write_pipelines) {
+		p_rd->free_rid(kv.value);
+	}
+	depth_write_pipelines.clear();
+	for (RID *r : { &pipeline, &shader, &upsample_pipeline, &upsample_shader, &scatter_texture, &depth_pipeline, &depth_shader, &depth_texture, &depth_write_shader, &linear_sampler, &point_sampler, &shadow_sampler, &params_buffer, &lights_buffer }) {
 		if (r->is_valid()) {
 			p_rd->free_rid(*r);
 			*r = RID();

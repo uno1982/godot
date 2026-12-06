@@ -833,7 +833,9 @@ emitter feeds the flow its `flow` path names, or with it empty, the scene's
 only flow — so emitters can live inside other scenes (a vehicle's wheels, a
 weapon's nozzle). With `collision` on, an emitter is a solid instead. Physics
 bodies within `collision_range` of the emitters are solids already (box,
-sphere, capsule and cylinder shapes), and moving bodies push the gas.
+sphere, capsule and cylinder shapes), and moving bodies push the gas: a fast
+one (a fan's blades) carries the smoke and heat it sweeps through rather than
+erasing them.
 
 `PhysXFlowPointEmitter3D` feeds gas from a cloud of points instead of one
 shape (NVIDIA Flow's point emitter): hand it positions each step with
@@ -909,7 +911,12 @@ Things worth knowing:
   keeps it above `floor_height`. Cold gas (`temperature` below 0, with
   `buoyancy`) slumps and spreads along a floor like dry-ice fog.
 - A solid moves the gas with its own velocity where it is, spin included, so
-  a rotor, a door or a walker on a turntable stirs it. A body's collision
+  a fan, a rotor, a door or a sweeping arm stirs and pushes it. The velocity
+  is the body's, or, for a body that reports none (a `StaticBody3D` or
+  `AnimatableBody3D` moved by setting its transform from an animation or a
+  script), worked out from how it moved. A box or cylinder on a spinning body
+  (a fan's blade) is cut into a few slices, each with the velocity where it
+  is; a shape that isn't spinning stays one solid. A body's collision
   shapes must be its direct children (a `CollisionShape3D` under a plain
   `Node3D` isn't part of the body).
 - Burning fuel adds a lot of heat, so a fuel jet rises fast at the default

@@ -109,6 +109,9 @@ struct PointEmitter {
 
 struct Settings {
 	float cell_size = 0.05f; // meters
+	// A solid moving slower than this (m/s) clears the gas inside it: a cell per physics tick, as bodies move once a
+	// tick whatever the frame rate. Faster ones only push.
+	float solid_clear_speed = 3.0f;
 	float gravity[3] = { 0, -9.81f, 0 }; // m/s^2, sets "up" for buoyancy
 	float buoyancy = 2.0f; // per unit temperature
 	float cooling_rate = 1.5f;

@@ -48,7 +48,7 @@
 			Simulation cell size in meters. Smaller is finer detail and more GPU cost.
 		</member>
 		<member name="collide_with_bodies" type="bool" setter="set_collide_with_bodies" getter="is_collide_with_bodies" default="true">
-			Physics bodies near the gas become solids for it. Box, sphere, capsule and cylinder shapes are supported; convex, concave and heightmap shapes are not yet.
+			Physics bodies near the gas become solids for it. Box, sphere, capsule and cylinder shapes are supported; convex, concave and heightmap shapes are not yet. A solid moves the gas with its velocity where it is, spin included (a fan or a sweeping arm pushes it): the body's, or for a body that reports none (one moved by setting its transform, from an animation or a script) the one worked out from how it moved. A box or cylinder on a spinning body is cut into a few slices, each with the velocity where it is. A still or slow solid holds no gas; one moving faster than a cell per physics tick (a fan's blades) only pushes it, keeping the smoke and heat it passes through instead of erasing them.
 		</member>
 		<member name="collision_mask" type="int" setter="set_collision_mask" getter="get_collision_mask" default="1">
 			The physics layers whose bodies the gas collides with.

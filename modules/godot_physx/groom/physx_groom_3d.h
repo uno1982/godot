@@ -86,9 +86,9 @@ private:
 
 	// Simulation (see GroomSim): in a running game, while the groom is visible.
 	bool simulate = true;
-	float stiffness = 0.3f;
+	float stiffness = 0.15f;
 	float bend_stiffness = 0.5f;
-	float damping = 0.05f;
+	float damping = 0.15f;
 	float gravity_scale = 1.0f;
 	Vector3 wind;
 	NodePath wind_area;

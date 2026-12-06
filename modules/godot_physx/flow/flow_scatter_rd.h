@@ -35,6 +35,7 @@
 #include "core/math/projection.h"
 #include "core/math/vector2i.h"
 #include "core/math/vector3.h"
+#include "core/templates/hash_map.h"
 #include "core/templates/rid.h"
 
 class RenderingDevice;
@@ -71,6 +72,7 @@ public:
 
 	struct Params {
 		Projection inv_view_projection; // clip space -> world meters
+		Projection view_projection; // world meters -> clip space (the gas depth)
 		Vector3 camera_position; // meters
 		float sigma = 4.0f; // extinction per meter per unit smoke (Flow's attenuation)
 		float color[3] = { 0.8f, 0.8f, 0.8f }; // the smoke's albedo
@@ -82,6 +84,7 @@ public:
 		int max_steps = 256;
 		bool shadows = true; // sample the lights' shadows (scene objects block their glow)
 		int resolution_divisor = 4; // 1: every pixel; 2: half resolution each way; 4: quarter
+		float opaque_transmittance = 0.5f; // the gas depth: where less than this much of what's behind the gas shows
 	};
 
 private:
@@ -98,8 +101,20 @@ private:
 	RID params_buffer;
 	RID lights_buffer;
 	bool failed = false;
+	// The gas depth (see write_depth): its march, the depth it found (r32f, full size) and the fullscreen write.
+	RID depth_shader;
+	RID depth_pipeline;
+	RID depth_texture;
+	Size2i depth_size;
+	RID depth_write_shader;
+	HashMap<int64_t, RID> depth_write_pipelines; // per framebuffer format
+	bool depth_failed = false;
 
 	bool _ensure(RenderingDevice *p_rd);
+	bool _ensure_depth(RenderingDevice *p_rd);
+	void _update_params(RenderingDevice *p_rd, const FlowBackend::ScatterSource &p_source, const Params &p_params, int p_light_count, const RID &p_shadow_atlas, const Size2i &p_size, const Size2i &p_low, int p_res, int p_mode);
+	// The gas depth march into depth_texture: p_mode 0 the depth where the gas turns mostly opaque, 1 its transmittance.
+	bool _march_gas(RenderingDevice *p_rd, const FlowBackend::ScatterSource &p_source, const Params &p_params, const RID &p_depth, const Size2i &p_size, int p_mode);
 
 public:
 	// After Flow composited into p_color (rgba16f, storage); p_depth is the
@@ -107,5 +122,13 @@ public:
 	// p_shadow_atlas: the frame's shadow atlas (RID() if there is none; lights
 	// then glow unshadowed).
 	void run(RenderingDevice *p_rd, const FlowBackend::ScatterSource &p_source, const Params &p_params, const Light *p_lights, int p_light_count, const RID &p_depth, const RID &p_color, const RID &p_shadow_atlas, const Size2i &p_size);
+	// Writes where the gas turns mostly opaque (as Flow's ray marcher sees it) into p_depth_target, the depth the
+	// transparent pass tests against (the multisampled one with MSAA), keeping what's nearer there; p_depth is the
+	// scene depth the gas was drawn against. Before transparent geometry: transparent objects behind dense gas are
+	// then hidden by it, and those in front draw over it.
+	// How much of what's behind it the gas between the camera and p_depth lets through (r32f, p_size; valid until
+	// the next march), as Flow's ray marcher sees it; RID() if there's nothing to march.
+	RID transmittance(RenderingDevice *p_rd, const FlowBackend::ScatterSource &p_source, const Params &p_params, const RID &p_depth, const Size2i &p_size);
+	void write_depth(RenderingDevice *p_rd, const FlowBackend::ScatterSource &p_source, const Params &p_params, const RID &p_depth, const RID &p_depth_target, const Size2i &p_size);
 	void free(RenderingDevice *p_rd);
 };

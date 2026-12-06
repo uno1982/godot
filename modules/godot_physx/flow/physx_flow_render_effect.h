@@ -44,8 +44,12 @@ class RenderingDevice;
 class RenderData;
 
 // Draws every PhysXFlow3D into the frame with Flow's own ray marcher
-// (self-shadowed, straight from Flow's sparse grid on the GPU), after
-// transparent geometry.
+// (self-shadowed, straight from Flow's sparse grid on the GPU). Two of these
+// run: one before transparent geometry, for the flows that sort with it
+// (PhysXFlow3D.transparent_sorting Gas Depth: the gas also writes its depth
+// where it turns mostly opaque), and one after it, for the others; for Split
+// flows the one before keeps the frame and its depth, and the one after splits
+// the gas at the transparent surfaces.
 //
 // While a world has flows, the effect is made to run without touching
 // anything the user owns or saves (see PhysXCompositorEffects). A
@@ -76,10 +80,37 @@ class PhysXFlowRenderEffect : public CompositorEffect {
 	Size2i work_size;
 	RID write_back_shader;
 	HashMap<int64_t, RID> write_back_pipelines; // per framebuffer format
-	void _write_back(RenderingDevice *p_rd, const RID &p_src, const RID &p_color, float p_scale);
+	void _write_back(RenderingDevice *p_rd, const RID &p_src, const RID &p_color, float p_scale, bool p_zero_alpha = false);
+
+	// Transparent Sorting Split (see SPLIT_SHADER): what the pass before transparent geometry keeps for the one after
+	// it, per view (render thread only; shared by the two effects).
+	static constexpr int SPLIT_VIEWS = 2;
+	struct SplitFrame {
+		RID backdrop[SPLIT_VIEWS]; // B: the frame before transparent geometry (rgba16f)
+		RID opaque_depth[SPLIT_VIEWS]; // its depth (r32f)
+		bool ready[SPLIT_VIEWS] = {}; // kept this frame, and the frame's alpha cleared
+		RID full; // W1, W2: the gas drawn over B and over what the transparent geometry added
+		RID front;
+		Size2i size;
+	};
+	static SplitFrame split;
+	RID split_shader;
+	RID split_pipeline;
+	RID depth_copy_shader;
+	RID depth_copy_pipeline;
+	bool split_failed = false;
+	bool _ensure_split(RenderingDevice *p_rd, const Size2i &p_size);
+	void _split_dispatch(RenderingDevice *p_rd, const RID &p_frame, const RID &p_transmittance, const Size2i &p_size, float p_scale, int p_mode, uint32_t p_view);
 
 	// PhysXFlow3D.light_scattering's pass (shared by every flow).
 	FlowScatterRD scatter;
+
+	// Runs before transparent geometry (for the flows that sort with it), not after.
+	bool before_transparent = false;
+	// One of the module's two (get_shared): they split the flows between them. One the user added to their own
+	// compositor runs alone (the module's then stay out) and draws them all, after transparent geometry.
+	bool shared = false;
+	void _set_before_transparent();
 
 	void _render(int p_callback_type, const RenderData *p_render_data);
 
@@ -104,10 +135,13 @@ public:
 	// Diagnostics: the Compositor a World3D currently renders with (World3D
 	// doesn't expose it to scripts).
 	static Ref<Compositor> get_world_compositor(const Ref<World3D> &p_world);
-	// The effect every PhysXFlow3D installs (one is enough: it draws them
-	// all).
-	static Ref<PhysXFlowRenderEffect> get_shared();
+	// The effects every PhysXFlow3D installs (two are enough: they draw them
+	// all): the one after transparent geometry, or with p_before_transparent the
+	// one before it.
+	static Ref<PhysXFlowRenderEffect> get_shared(bool p_before_transparent = false);
 	static void free_shared();
+	// Frees the Split textures (render thread).
+	static void free_split(RenderingDevice *p_rd);
 
 	PhysXFlowRenderEffect();
 	~PhysXFlowRenderEffect();

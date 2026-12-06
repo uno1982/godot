@@ -310,7 +310,7 @@ void PhysXFlow3D::_fill_scatter_shadows(LocalVector<FlowScatterRD::Light> &r_lig
 	}
 }
 
-void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_rd, const float p_view[16], const float p_projection[16], const Size2i &p_size, const RID &p_depth, const RID &p_color, const Projection &p_inv_view_projection, const Vector3 &p_camera, const PagedArray<RID> *p_lights, const RID &p_shadow_atlas, bool p_first_view, bool p_last_view) {
+void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_rd, const float p_view[16], const float p_projection[16], const Size2i &p_size, const RID &p_depth, const RID &p_color, const Projection &p_inv_view_projection, const Vector3 &p_camera, const PagedArray<RID> *p_lights, const RID &p_shadow_atlas, bool p_first_view, bool p_last_view, const RID &p_depth_target, const Projection &p_view_projection) {
 	if (grid == nullptr || p_rd != rd) {
 		return;
 	}
@@ -323,12 +323,24 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 	if (receive != 0 && !lights.is_empty()) {
 		_fill_scatter_shadows(lights, p_lights, p_shadow_atlas, receive);
 	}
+	// The gas's depth (transparent_sorting Gas Depth, drawn before transparent geometry) marches the same volume as the
+	// light scattering.
+	const bool write_depth = p_depth_target.is_valid();
 	FlowBackend::ScatterSource source;
-	const uint64_t out = FlowBackend::grid_render_rd(grid, p_view, p_projection, p_size.x, p_size.y, p_depth.get_id(), p_size.x, p_size.y, p_color.get_id(), lights.is_empty() ? nullptr : &source, p_first_view);
+	const uint64_t out = FlowBackend::grid_render_rd(grid, p_view, p_projection, p_size.x, p_size.y, p_depth.get_id(), p_size.x, p_size.y, p_color.get_id(), (lights.is_empty() && !write_depth) ? nullptr : &source, p_first_view);
 	stat_render_calls++;
 	stat_render_outputs += out != 0 ? 1 : 0;
 	if (out != 0 && out != p_color.get_id()) {
 		p_effect->copy_texture(p_rd, RID::from_uint64(out), p_color, p_size);
+	}
+	if (out != 0 && source.valid && write_depth) {
+		FlowScatterRD::Params params;
+		params.inv_view_projection = p_inv_view_projection;
+		params.view_projection = p_view_projection;
+		params.camera_position = p_camera;
+		params.sigma = smoke_density;
+		params.step_scale = ray_march_step_scale * 2.0f;
+		p_effect->get_scatter().write_depth(p_rd, source, params, p_depth, p_depth_target, p_size);
 	}
 	if (!lights.is_empty() && !source.valid) {
 		stat_scatter_no_source++;
@@ -359,6 +371,98 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 	if (p_last_view) {
 		FlowBackend::grid_render_rd_finish(grid);
 	}
+}
+
+void PhysXFlow3D::write_split_depth(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_rd, const Size2i &p_size, const RID &p_depth, const RID &p_depth_target, const Projection &p_inv_view_projection, const Projection &p_view_projection, const Vector3 &p_camera, bool p_first_view) {
+	if (grid == nullptr || p_rd != rd) {
+		return;
+	}
+	// Split sorts one transparent layer: transparent geometry behind where the gas is all but opaque would be taken to
+	// be at the nearest layer's depth, in front of the gas. The gas's depth there hides it instead; what little of it
+	// would show through the gas goes (a cut nobody sees, unlike Gas Depth's at half).
+	if (p_first_view) {
+		split_prepared = FlowBackend::grid_prepare_rd(grid, &split_source);
+		if (!split_prepared) {
+			split_source = FlowBackend::ScatterSource();
+		}
+	}
+	if (!split_source.valid) {
+		return;
+	}
+	FlowScatterRD::Params params;
+	params.inv_view_projection = p_inv_view_projection;
+	params.view_projection = p_view_projection;
+	params.camera_position = p_camera;
+	params.sigma = smoke_density;
+	params.step_scale = ray_march_step_scale * 2.0f;
+	params.opaque_transmittance = 0.05f;
+	p_effect->get_scatter().write_depth(p_rd, split_source, params, p_depth, p_depth_target, p_size);
+}
+
+RID PhysXFlow3D::render_rd_split(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_rd, const float p_view[16], const float p_projection[16], const Size2i &p_size, const RID &p_opaque_depth, const RID &p_depth, const RID &p_full, const RID &p_front, const Projection &p_inv_view_projection, const Projection &p_view_projection, const Vector3 &p_camera, const PagedArray<RID> *p_lights, const RID &p_shadow_atlas, bool p_first_view, bool p_last_view) {
+	if (grid == nullptr || p_rd != rd) {
+		return RID();
+	}
+	LocalVector<FlowScatterRD::Light> lights;
+	if (light_scattering) {
+		MutexLock lock(scatter_mutex);
+		lights = scatter_lights;
+	}
+	const uint32_t receive = scattering_receive_shadows;
+	if (receive != 0 && !lights.is_empty()) {
+		_fill_scatter_shadows(lights, p_lights, p_shadow_atlas, receive);
+	}
+	// All of the gas, as if nothing transparent were there (its light scattering too).
+	FlowBackend::ScatterSource source;
+	const uint64_t full = FlowBackend::grid_render_rd(grid, p_view, p_projection, p_size.x, p_size.y, p_opaque_depth.get_id(), p_size.x, p_size.y, p_full.get_id(), &source, p_first_view && !split_prepared);
+	stat_render_calls++;
+	stat_render_outputs += full != 0 ? 1 : 0;
+	if (full != 0 && full != p_full.get_id()) {
+		p_effect->copy_texture(p_rd, RID::from_uint64(full), p_full, p_size);
+	}
+	if (full != 0 && source.valid && !lights.is_empty()) {
+		stat_scatter_passes++;
+		FlowScatterRD::Params params;
+		params.inv_view_projection = p_inv_view_projection;
+		params.camera_position = p_camera;
+		params.sigma = smoke_density;
+		const Color albedo = smoke_color.srgb_to_linear();
+		params.color[0] = albedo.r;
+		params.color[1] = albedo.g;
+		params.color[2] = albedo.b;
+		params.strength = scattering_strength;
+		params.anisotropy = scattering_anisotropy;
+		params.shadow_steps = scattering_shadow_steps;
+		params.shadow_reach = scattering_shadow_reach;
+		params.shadows = receive != 0;
+		params.resolution_divisor = scattering_resolution == SCATTERING_RESOLUTION_FULL ? 1 : (scattering_resolution == SCATTERING_RESOLUTION_HALF ? 2 : 4);
+		RID atlas;
+		if (receive != 0 && p_shadow_atlas.is_valid() && RendererRD::LightStorage::get_singleton()->owns_shadow_atlas(p_shadow_atlas)) {
+			atlas = RendererRD::LightStorage::get_singleton()->shadow_atlas_get_texture(p_shadow_atlas);
+		}
+		p_effect->get_scatter().run(p_rd, source, params, lights.ptr(), (int)lights.size(), p_opaque_depth, p_full, atlas, p_size);
+	}
+	// The gas in front of the nearest transparent surface.
+	const uint64_t front = FlowBackend::grid_render_rd(grid, p_view, p_projection, p_size.x, p_size.y, p_depth.get_id(), p_size.x, p_size.y, p_front.get_id(), nullptr, false);
+	stat_render_calls++;
+	if (front != 0 && front != p_front.get_id()) {
+		p_effect->copy_texture(p_rd, RID::from_uint64(front), p_front, p_size);
+	}
+	RID transmittance;
+	if (full != 0 && source.valid) {
+		FlowScatterRD::Params params;
+		params.inv_view_projection = p_inv_view_projection;
+		params.view_projection = p_view_projection;
+		params.camera_position = p_camera;
+		params.sigma = smoke_density;
+		params.step_scale = ray_march_step_scale;
+		transmittance = p_effect->get_scatter().transmittance(p_rd, source, params, p_depth, p_size);
+	}
+	if (p_last_view) {
+		FlowBackend::grid_render_rd_finish(grid);
+		split_prepared = false;
+	}
+	return transmittance;
 }
 
 void PhysXFlow3D::_gather_emitters(LocalVector<FlowBackend::Emitter> &r_emitters, AABB &r_emitter_bounds) {
@@ -1191,6 +1295,8 @@ void PhysXFlow3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_shadow_steps"), &PhysXFlow3D::get_shadow_steps);
 	ClassDB::bind_method(D_METHOD("set_ray_march_step_scale", "scale"), &PhysXFlow3D::set_ray_march_step_scale);
 	ClassDB::bind_method(D_METHOD("get_ray_march_step_scale"), &PhysXFlow3D::get_ray_march_step_scale);
+	ClassDB::bind_method(D_METHOD("set_transparent_sorting", "sorting"), &PhysXFlow3D::set_transparent_sorting);
+	ClassDB::bind_method(D_METHOD("get_transparent_sorting"), &PhysXFlow3D::get_transparent_sorting);
 	ClassDB::bind_method(D_METHOD("set_light_scattering", "enabled"), &PhysXFlow3D::set_light_scattering);
 	ClassDB::bind_method(D_METHOD("is_light_scattering"), &PhysXFlow3D::is_light_scattering);
 	ClassDB::bind_method(D_METHOD("set_scattering_max_lights", "count"), &PhysXFlow3D::set_scattering_max_lights);
@@ -1249,6 +1355,7 @@ void PhysXFlow3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "emission_strength", PROPERTY_HINT_RANGE, "0,50,0.01,or_greater"), "set_emission_strength", "get_emission_strength");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "shadow_steps", PROPERTY_HINT_RANGE, "0,128,1"), "set_shadow_steps", "get_shadow_steps");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ray_march_step_scale", PROPERTY_HINT_RANGE, "0.1,8,0.01"), "set_ray_march_step_scale", "get_ray_march_step_scale");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "transparent_sorting", PROPERTY_HINT_ENUM, "None,Gas Depth,Split"), "set_transparent_sorting", "get_transparent_sorting");
 	ADD_GROUP("Light Scattering", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "light_scattering"), "set_light_scattering", "is_light_scattering");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "scattering_max_lights", PROPERTY_HINT_RANGE, vformat("1,%d,1", FlowScatterRD::MAX_LIGHTS)), "set_scattering_max_lights", "get_scattering_max_lights");
@@ -1262,6 +1369,9 @@ void PhysXFlow3D::_bind_methods() {
 	BIND_ENUM_CONSTANT(SCATTERING_RESOLUTION_FULL);
 	BIND_ENUM_CONSTANT(SCATTERING_RESOLUTION_HALF);
 	BIND_ENUM_CONSTANT(SCATTERING_RESOLUTION_QUARTER);
+	BIND_ENUM_CONSTANT(TRANSPARENT_SORTING_NONE);
+	BIND_ENUM_CONSTANT(TRANSPARENT_SORTING_GAS_DEPTH);
+	BIND_ENUM_CONSTANT(TRANSPARENT_SORTING_SPLIT);
 	BIND_BITFIELD_FLAG(SCATTERING_SHADOW_OMNI);
 	BIND_BITFIELD_FLAG(SCATTERING_SHADOW_SPOT);
 	ADD_GROUP("Queries", "");

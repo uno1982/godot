@@ -57,6 +57,9 @@ public:
 		ORDER_LENS_DIRT = 4, // last: the shafts and the flare light it too
 		ORDER_GI = 5, // before the opaque pass: its place among the others is moot
 		ORDER_GROOM = 6, // before the transparent pass, as the fluid, and independent of it
+		// Flow's gas that sorts with transparent geometry: before the transparent pass, after the fluid (the gas is
+		// marched up to the liquid) and the hair (hair in the gas is behind what's in front of it).
+		ORDER_FLOW_BEFORE_TRANSPARENT = 7,
 		// The sky's passes over opaque geometry, before the transparent pass and the fluid: the cloud shadows darken the
 		// surfaces, the aerial perspective sinks them into the air, the volumetric clouds go in front of both.
 		ORDER_CLOUD_SHADOW = -3,

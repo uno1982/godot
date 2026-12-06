@@ -859,7 +859,29 @@ rendering-server level only — its effects array is never modified — and all
 of it is undone when the last flow leaves. A screen-space `PhysXParticleFluid3D`
 installs the same way (the two never displace each other) and writes its
 surface into the depth before transparent geometry, so the gas is marched only
-up to a liquid surface in front of the scene. The look is per flow:
+up to a liquid surface in front of the scene. `transparent_sorting` (off by
+default) sorts a flow with transparent geometry instead:
+
+- **Gas Depth** draws the gas before transparent geometry and writes its depth
+  where it turns mostly opaque: a transparent object in front of the gas (a
+  window, a force field) draws over it, one behind dense gas is hidden by it.
+  An object inside the gas is cut off sharply at that depth, and one behind
+  thin gas draws over it. About 0.15 ms at 1080p on an RTX 5070.
+- **Split** splits the gas at the nearest transparent surface, the gas in front
+  drawn over it and the gas behind under it, so fire wrapping round a force
+  field or glass inside smoke fades smoothly. The transparent materials must
+  write depth (`depth_draw_always`; a double-sided shell can do it from a
+  depth-only `next_pass` with `cull_back` and a higher `render_priority`, so it
+  draws after the shell). Behind gas that's all but opaque they're
+  hidden; elsewhere it sorts one layer (overlapping transparent surfaces are
+  all taken to be at the nearest one). Added light should use
+  `blend_premul_alpha` with `ALPHA = 0.0` rather than `blend_add` (Split reads
+  the transparent geometry's coverage from the frame's alpha). About 1.35 ms
+  at 1080p.
+
+A screen-space liquid is also drawn in the transparent pass and covers sorting
+gas in front of it: leave sorting off where gas is over a liquid. The look is
+per flow:
 `smoke_density`, `smoke_color` / `smoke_ramp`, `heat_ramp`,
 `temperature_range`, `emission_strength`, `shadow_steps`, and
 `ray_march_step_scale` (coarser steps are cheaper, for big or distant gas).
@@ -1757,8 +1779,11 @@ For deterministic lockstep multiplayer, use the Jolt backend.
     headless);
   - each flow is its own grid, drawn back to front by distance: flows that
     share the same space can still sort wrongly;
-  - it draws after transparent geometry, so an additive mesh inside the gas
-    is painted over — use an opaque glowing mesh for a flame core;
+  - it draws after transparent geometry by default, so an additive mesh
+    inside the gas is painted over — use an opaque glowing mesh for a flame
+    core, or set `transparent_sorting` (Gas Depth cuts at one depth, Split
+    sorts one transparent layer that writes depth; with either, a screen-space
+    liquid covers the gas in front of it);
   - NanoVDB (volume) emitters aren't supported;
   - creating a grid (a flow entering the scene) holds up the main thread for
     one frame, 65–91 ms measured ([#33](https://github.com/uno1982/godot/issues/33));

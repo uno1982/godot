@@ -36,7 +36,7 @@
 		<member name="colliders" type="NodePath[]" setter="set_colliders" getter="get_colliders" default="[]">
 			Capsule and sphere [CollisionShape3D] nodes the strands stay out of, such as shoulders, neck and hands, as each path finds them: a [CollisionShape3D] itself; a [CollisionObject3D] (its [CollisionShape3D] children); or a [Skeleton3D] (the shapes on its [PhysicalBone3D] nodes, placed where their bones are whether or not the ragdoll is simulating). Disabled shapes and shapes beyond the hair's reach are left out, and at most 16 colliders count, the head's and then the nearest. A moving shape is swept from where it was last frame through the simulation's substeps.
 		</member>
-		<member name="damping" type="float" setter="set_damping" getter="get_damping" default="0.05">
+		<member name="damping" type="float" setter="set_damping" getter="get_damping" default="0.15">
 			How much of its speed the hair loses every 1/60 s: higher settles sooner and moves as if through thicker air.
 		</member>
 		<member name="gravity_scale" type="float" setter="set_gravity_scale" getter="get_gravity_scale" default="1.0">
@@ -66,7 +66,7 @@
 		<member name="simulate" type="bool" setter="set_simulate" getter="is_simulating" default="true">
 			Moves the strands in a running game: their roots follow the node (put it under a [BoneAttachment3D] on a character's head) and the rest swing, fall and blow in the wind, on the GPU (compute shaders, Forward+ and Mobile). In the editor and with this off, the strands are drawn as groomed. Every strand is simulated: about 0.2 ms of GPU time for 11-22 thousand strands (an RTX 5070).
 		</member>
-		<member name="stiffness" type="float" setter="set_stiffness" getter="get_stiffness" default="0.3">
+		<member name="stiffness" type="float" setter="set_stiffness" getter="get_stiffness" default="0.15">
 			How strongly the strands are pulled back toward the groomed shape: most at the root, none at the tip. Keeps a style (a parting, hair swept back) from collapsing under gravity; 0 lets the hair fall where it will.
 		</member>
 		<member name="tip_color" type="Color" setter="set_tip_color" getter="get_tip_color" default="Color(0.32, 0.2, 0.11, 1)">

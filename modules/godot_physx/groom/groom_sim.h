@@ -61,10 +61,10 @@ public:
 	struct Settings {
 		// Fractions per 1/60 s: how far the strands go back toward the groomed shape (at the root; none at the tip), and
 		// how far each segment goes back to its bend from the one before it.
-		float stiffness = 0.3f;
+		float stiffness = 0.15f;
 		float bend_stiffness = 0.5f;
 		// Velocity lost per 1/60 s (as TressFX's damping).
-		float damping = 0.05f;
+		float damping = 0.15f;
 		Vector3 gravity;
 		// Air velocity (m/s) and how strongly the strands are dragged along with it.
 		Vector3 wind;

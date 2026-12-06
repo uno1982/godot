@@ -33,6 +33,7 @@
 #include "flow_scatter_rd.h"
 
 #include "core/os/mutex.h"
+#include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/paged_array.h"
 #include "scene/3d/node_3d.h"
@@ -103,6 +104,19 @@ private:
 	bool floor_enabled = false;
 	float floor_height = 0.0f;
 	RID query_shape;
+	// How each solid's body moved, for a body that reports no velocity (moved by setting its transform: an animated
+	// StaticBody3D, a script): its transform when it last changed, when that was (physics frame, and time for one moved
+	// every rendered frame), and the velocity worked out from it. Kept while the body is near the gas.
+	struct SolidMotion {
+		Transform3D xform;
+		uint64_t physics_frame = 0;
+		uint64_t usec = 0;
+		Vector3 linear;
+		Vector3 angular;
+		uint32_t seen = 0;
+	};
+	HashMap<RID, SolidMotion> solid_motion;
+	uint32_t gather_serial = 0;
 
 	// Look.
 	float smoke_density = 4.0f; // per meter, per unit of smoke
@@ -205,6 +219,7 @@ private:
 	void _step(double p_delta);
 	void _gather_emitters(LocalVector<FlowBackend::Emitter> &r_emitters, AABB &r_emitter_bounds);
 	void _gather_colliders(const AABB &p_region, LocalVector<FlowBackend::Emitter> &r_emitters);
+	void _body_motion(const RID &p_body, const Transform3D &p_xform, Vector3 &r_linear, Vector3 &r_angular);
 	void _gather_light(Vector3 &r_direction, Color &r_color, Color &r_ambient);
 	void _fill_render_settings(FlowBackend::Settings &r_settings);
 	void _read_back();

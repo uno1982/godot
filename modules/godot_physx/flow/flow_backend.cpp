@@ -79,7 +79,7 @@ NvFlowFloat4x4 to_flow_matrix(const float p_basis[3][3], const float p_origin[3]
 }
 
 template <typename T>
-void set_channels(T &r_params, const Emitter &p_emitter) {
+void set_channels(T &r_params, const Emitter &p_emitter, float p_clear_speed) {
 	const float s = UNITS_PER_METER;
 	r_params.localToWorld = to_flow_matrix(p_emitter.basis, p_emitter.origin, true);
 	if (p_emitter.collision) {
@@ -93,10 +93,17 @@ void set_channels(T &r_params, const Emitter &p_emitter) {
 		r_params.divergence = 0.0f;
 		r_params.coupleRateVelocity = 100.0f;
 		r_params.coupleRateDivergence = 100.0f;
-		r_params.coupleRateTemperature = 100.0f;
-		r_params.coupleRateFuel = 100.0f;
-		r_params.coupleRateBurn = 100.0f;
-		r_params.coupleRateSmoke = 100.0f;
+		// A solid that moves under a cell a physics tick pushes the gas out ahead of it (the pressure solve has time to), so
+		// clearing it only takes what it overlaps. A faster one (a fan's blade: its tips jump several cells a tick) lands
+		// on gas that was never pushed: cleared, it erased whatever it swept and the heat with it, so a plume above a
+		// fan vanished and lost its lift. That one only pushes: the gas inside keeps its smoke and heat and moves with
+		// it. A still one holds nothing, so no smoke seeps into a wall.
+		const float speed_sq = p_emitter.body_velocity[0] * p_emitter.body_velocity[0] + p_emitter.body_velocity[1] * p_emitter.body_velocity[1] + p_emitter.body_velocity[2] * p_emitter.body_velocity[2];
+		const float clear = speed_sq < p_clear_speed * p_clear_speed ? 100.0f : 0.0f;
+		r_params.coupleRateTemperature = clear;
+		r_params.coupleRateFuel = clear;
+		r_params.coupleRateBurn = clear;
+		r_params.coupleRateSmoke = clear;
 		r_params.applyPostPressure = NV_FLOW_TRUE;
 		// Acts only where gas already is: a floor or wall allocates nothing.
 		r_params.allocationScale = 0.0f;
@@ -380,13 +387,14 @@ bool grid_step(Grid *p_grid, double p_time, float p_delta, const Settings &p_set
 
 	p_grid->spheres.clear();
 	p_grid->boxes.clear();
+	const float clear_speed = p_settings.solid_clear_speed;
 	for (int i = 0; i < p_emitter_count; i++) {
 		const Emitter &e = p_emitters[i];
 		if (e.shape == Emitter::SHAPE_BOX) {
 			NvFlowEmitterBoxParams b = NvFlowEmitterBoxParams_default;
 			b.position = { 0.0f, 0.0f, 0.0f };
 			b.halfSize = { e.half_size[0], e.half_size[1], e.half_size[2] };
-			set_channels(b, e);
+			set_channels(b, e, clear_speed);
 			b.isPhysicsCollision = e.collision ? NV_FLOW_TRUE : NV_FLOW_FALSE;
 			p_grid->boxes.push_back(b);
 		} else {
@@ -394,7 +402,7 @@ bool grid_step(Grid *p_grid, double p_time, float p_delta, const Settings &p_set
 			sp.position = { 0.0f, 0.0f, 0.0f };
 			sp.radius = e.radius;
 			sp.radiusIsWorldSpace = NV_FLOW_FALSE;
-			set_channels(sp, e);
+			set_channels(sp, e, clear_speed);
 			p_grid->spheres.push_back(sp);
 		}
 	}

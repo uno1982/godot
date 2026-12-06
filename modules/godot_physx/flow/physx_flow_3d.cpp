@@ -72,6 +72,12 @@ void fill_transform(const Transform3D &p_xform, FlowBackend::Emitter &r_emitter)
 	}
 }
 
+// How much faster than its center a solid's ends must move from its body's spin before it goes in slices, each with
+// the velocity where it is (m/s). Below that, one solid with its center's velocity.
+constexpr real_t SPIN_SPLIT_SPEED = 0.3f;
+// A body that "moved" faster than this between two looks was put somewhere (a teleport), not moving: no velocity.
+constexpr real_t TELEPORT_SPEED = 50.0f;
+
 FlowBackend::Emitter make_solid(const Transform3D &p_xform, const Vector3 &p_velocity) {
 	FlowBackend::Emitter e;
 	fill_transform(p_xform, e);
@@ -464,10 +470,58 @@ static void gather_point_emitters(PhysXFlow3D *p_flow, std::vector<FlowBackend::
 	}
 }
 
-void PhysXFlow3D::_gather_colliders(const AABB &p_region, LocalVector<FlowBackend::Emitter> &r_emitters) {
-	if (!collide_with_bodies || get_world_3d().is_null() || !p_region.has_volume()) {
+// A body that reports no velocity: how it moved, from its transform when it last changed. Bodies move on physics
+// ticks, the gas looks every rendered frame: between ticks the transform is the same and the last velocity holds, the
+// time between changes counted in physics ticks (in real time for one moved every rendered frame). Still for more than
+// a couple of ticks: still. Worked out once per body per look (its shapes share it).
+void PhysXFlow3D::_body_motion(const RID &p_body, const Transform3D &p_xform, Vector3 &r_linear, Vector3 &r_angular) {
+	const uint64_t now_usec = OS::get_singleton()->get_ticks_usec();
+	const uint64_t physics_frame = Engine::get_singleton()->get_physics_frames();
+	SolidMotion *m = solid_motion.getptr(p_body);
+	if (m == nullptr) {
+		SolidMotion fresh;
+		fresh.xform = p_xform;
+		fresh.physics_frame = physics_frame;
+		fresh.usec = now_usec;
+		fresh.seen = gather_serial;
+		solid_motion.insert(p_body, fresh);
 		return;
 	}
+	if (m->seen != gather_serial) {
+		m->seen = gather_serial;
+		if (!p_xform.is_equal_approx(m->xform)) {
+			const double tick = 1.0 / MAX(1, Engine::get_singleton()->get_physics_ticks_per_second());
+			double dt = physics_frame > m->physics_frame ? (physics_frame - m->physics_frame) * tick : (now_usec - m->usec) / 1000000.0;
+			dt = MAX(dt, 0.0001);
+			m->linear = (p_xform.origin - m->xform.origin) / dt;
+			Quaternion turn = (p_xform.basis.orthonormalized() * m->xform.basis.orthonormalized().inverse()).get_rotation_quaternion();
+			if (turn.w < 0.0f) {
+				turn = -turn; // the short way round
+			}
+			const real_t angle = turn.get_angle();
+			m->angular = angle > 1e-6f ? turn.get_axis() * (angle / dt) : Vector3();
+			if (m->linear.length() > TELEPORT_SPEED) {
+				m->linear = Vector3();
+				m->angular = Vector3();
+			}
+			m->xform = p_xform;
+			m->physics_frame = physics_frame;
+			m->usec = now_usec;
+		} else if (physics_frame > m->physics_frame + 2 && now_usec > m->usec + 50000) {
+			m->linear = Vector3();
+			m->angular = Vector3();
+		}
+	}
+	r_linear = m->linear;
+	r_angular = m->angular;
+}
+
+void PhysXFlow3D::_gather_colliders(const AABB &p_region, LocalVector<FlowBackend::Emitter> &r_emitters) {
+	if (!collide_with_bodies || get_world_3d().is_null() || !p_region.has_volume()) {
+		solid_motion.clear();
+		return;
+	}
+	gather_serial++;
 	PhysicsDirectSpaceState3D *space = get_world_3d()->get_direct_space_state();
 	if (space == nullptr) {
 		return;
@@ -495,39 +549,72 @@ void PhysXFlow3D::_gather_colliders(const AABB &p_region, LocalVector<FlowBacken
 		}
 		const Transform3D body_xform = ps->body_get_state(body, PhysicsServer3D::BODY_STATE_TRANSFORM);
 		const Transform3D xform = body_xform * ps->body_get_shape_transform(body, index);
-		// The body's velocity where this shape is, spin included: a shape on a
-		// spinning or swinging body (a rotor, a door, a walker on a turntable)
-		// moves although the body's center may not.
-		Vector3 velocity = ps->body_get_state(body, PhysicsServer3D::BODY_STATE_LINEAR_VELOCITY);
-		if (PhysicsDirectBodyState3D *state = ps->body_get_direct_state(body)) {
-			velocity = state->get_velocity_at_local_position(xform.origin - body_xform.origin);
+		// The body's motion: as it reports it, or else as it moved. A body moved by setting its transform (an animated
+		// StaticBody3D, one a script turns) reports none, and the gas took it for still: it cut through the smoke without
+		// pushing it.
+		Vector3 linear = ps->body_get_state(body, PhysicsServer3D::BODY_STATE_LINEAR_VELOCITY);
+		Vector3 angular = ps->body_get_state(body, PhysicsServer3D::BODY_STATE_ANGULAR_VELOCITY);
+		PhysicsDirectBodyState3D *state = ps->body_get_direct_state(body);
+		const bool reported = linear.length_squared() > 1e-8f || angular.length_squared() > 1e-8f;
+		if (!reported) {
+			_body_motion(body, body_xform, linear, angular);
 		}
+		// The velocity at a world point of the body, spin included: a point on a spinning or swinging body (a rotor, a
+		// door, a fan's blade) moves although the body's center may not.
+		auto velocity_at = [&](const Vector3 &p_point) -> Vector3 {
+			if (reported && state) {
+				return state->get_velocity_at_local_position(p_point - body_xform.origin);
+			}
+			return linear + angular.cross(p_point - body_xform.origin);
+		};
+		// A box (or a cylinder taken as one): on a body spinning fast enough to move its ends (by SPIN_SPLIT_SPEED) it
+		// goes in slices along its longest side, each with the velocity where it is; one velocity for the whole shape
+		// is its center's, which a shape spinning about its own center (a fan's blade) has none of. Anything else stays
+		// one solid, as before.
+		auto add_box = [&](const Transform3D &p_xform, const Vector3 &p_half) {
+			const int axis = p_half.max_axis_index();
+			const real_t longest = p_half[axis];
+			int slices = 1;
+			if (angular.length() * longest * p_xform.basis.get_column(axis).length() > SPIN_SPLIT_SPEED) {
+				Vector3 rest = p_half;
+				rest[axis] = 0.0f;
+				slices = CLAMP((int)Math::ceil(longest / MAX(rest[rest.max_axis_index()], 0.05f)), 2, 8);
+			}
+			Vector3 slice_half = p_half;
+			slice_half[axis] = longest / slices;
+			for (int k = 0; k < slices; k++) {
+				Vector3 offset;
+				offset[axis] = -longest + slice_half[axis] * (2 * k + 1);
+				const Transform3D slice = p_xform * Transform3D(Basis(), offset);
+				FlowBackend::Emitter e = make_solid(slice, velocity_at(slice.origin));
+				e.shape = FlowBackend::Emitter::SHAPE_BOX;
+				for (int c = 0; c < 3; c++) {
+					e.half_size[c] = slice_half[c];
+				}
+				r_emitters.push_back(e);
+			}
+		};
 		const Variant shape_data = ps->shape_get_data(shape);
 		switch (ps->shape_get_type(shape)) {
 			case PhysicsServer3D::SHAPE_BOX: {
-				FlowBackend::Emitter e = make_solid(xform, velocity);
-				e.shape = FlowBackend::Emitter::SHAPE_BOX;
-				const Vector3 half = shape_data;
-				for (int c = 0; c < 3; c++) {
-					e.half_size[c] = half[c];
-				}
-				r_emitters.push_back(e);
+				add_box(xform, shape_data);
 			} break;
 			case PhysicsServer3D::SHAPE_SPHERE: {
-				FlowBackend::Emitter e = make_solid(xform, velocity);
+				FlowBackend::Emitter e = make_solid(xform, velocity_at(xform.origin));
 				e.shape = FlowBackend::Emitter::SHAPE_SPHERE;
 				e.radius = shape_data;
 				r_emitters.push_back(e);
 			} break;
 			case PhysicsServer3D::SHAPE_CAPSULE: {
-				// A row of spheres along the capsule's axis (local Y).
+				// A row of spheres along the capsule's axis (local Y), each with the velocity where it is.
 				const Dictionary d = shape_data;
 				const float radius = d["radius"];
 				const float half_line = MAX(float(d["height"]) * 0.5f - radius, 0.0f);
 				const int spheres = MAX(2, (int)Math::ceil(2.0f * half_line / MAX(radius, 0.01f)) + 1);
 				for (int k = 0; k < spheres; k++) {
 					const float y = -half_line + 2.0f * half_line * k / (spheres - 1);
-					FlowBackend::Emitter e = make_solid(xform * Transform3D(Basis(), Vector3(0, y, 0)), velocity);
+					const Transform3D at = xform * Transform3D(Basis(), Vector3(0, y, 0));
+					FlowBackend::Emitter e = make_solid(at, velocity_at(at.origin));
 					e.shape = FlowBackend::Emitter::SHAPE_SPHERE;
 					e.radius = radius;
 					r_emitters.push_back(e);
@@ -536,18 +623,23 @@ void PhysXFlow3D::_gather_colliders(const AABB &p_region, LocalVector<FlowBacken
 			case PhysicsServer3D::SHAPE_CYLINDER: {
 				const Dictionary d = shape_data;
 				const float radius = d["radius"];
-				FlowBackend::Emitter e = make_solid(xform, velocity);
-				e.shape = FlowBackend::Emitter::SHAPE_BOX;
-				e.half_size[0] = radius;
-				e.half_size[1] = float(d["height"]) * 0.5f;
-				e.half_size[2] = radius;
-				r_emitters.push_back(e);
+				add_box(xform, Vector3(radius, float(d["height"]) * 0.5f, radius));
 			} break;
 			default: {
 				// Convex / trimesh / heightmap: not yet (needs Flow's mesh
 				// collider).
 			} break;
 		}
+	}
+	// Bodies that have left the gas's region for a while are forgotten.
+	LocalVector<RID> gone;
+	for (const KeyValue<RID, SolidMotion> &kv : solid_motion) {
+		if (gather_serial - kv.value.seen > 120) {
+			gone.push_back(kv.key);
+		}
+	}
+	for (const RID &r : gone) {
+		solid_motion.erase(r);
 	}
 }
 
@@ -833,6 +925,7 @@ void PhysXFlow3D::_step(double p_delta) {
 
 	FlowBackend::Settings settings;
 	settings.cell_size = cell_size;
+	settings.solid_clear_speed = cell_size * (float)Engine::get_singleton()->get_physics_ticks_per_second();
 	settings.buoyancy = buoyancy;
 	settings.cooling_rate = cooling_rate;
 	settings.smoke_fade = smoke_fade;

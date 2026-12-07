@@ -173,25 +173,25 @@ vec2 ray_sphere(vec3 o, vec3 d, float r) {
 }
 
 // The stretch of the ray inside the cloud layer (as the march's layer_span, p_ground false: a ray through the bottom
-// that misses the ground comes back up into the layer).
+// that misses the ground comes back up into the layer; a camera on a boundary as there).
 vec2 layer_span(vec3 o, vec3 d) {
 	vec2 t_top = ray_sphere(o, d, P.layer.y);
 	vec2 t_bottom = ray_sphere(o, d, P.layer.x);
 	float r = length(o);
 	float t0;
 	float t1;
-	bool into_ground = t_bottom.x > 0.0 && ray_sphere(o, d, P.origin.w).x > 0.0;
+	bool into_ground = t_bottom.y > 0.0 && ray_sphere(o, d, P.origin.w).x > 0.0;
 	if (r < P.layer.x) {
-		t0 = t_bottom.y;
+		t0 = max(t_bottom.y, 0.0);
 		t1 = t_top.y;
 	} else if (r < P.layer.y) {
 		t0 = 0.0;
-		t1 = into_ground ? t_bottom.x : t_top.y;
+		t1 = into_ground ? max(t_bottom.x, 0.0) : t_top.y;
 	} else {
-		if (t_top.x < 0.0) {
+		t0 = max(t_top.x, 0.0);
+		if (t_top.y < t0 + 1e-3) {
 			return vec2(0.0);
 		}
-		t0 = t_top.x;
 		t1 = into_ground ? t_bottom.x : t_top.y;
 	}
 	return vec2(t0, min(t1, t0 + P.layer.z));

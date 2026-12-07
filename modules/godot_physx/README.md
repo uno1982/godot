@@ -1187,7 +1187,8 @@ Two ways to draw it (`render_mode`):
   hair with no anti-aliasing at all, and hair that stays whole when
   `width_scale` makes it very fine. 1.8-3.0 ms in the same view close up,
   about the same as Mesh at a distance. The mesh still casts the hair's
-  shadows.
+  shadows. Under an XR camera each eye gets its own hair (one pass over both
+  eyes; the strands drawn once per eye).
 
 Which to use:
 
@@ -1791,12 +1792,11 @@ For deterministic lockstep multiplayer, use the Jolt backend.
     falls behind game time (at 8 fps on a low-end tablet, about a third as
     fast);
   - Flow doesn't build on macOS.
-- **XR (stereo):** these are worked out once with the combined camera, not per
-  eye, so they're wrong in a headset: `PXTGI3D`
-  ([#30](https://github.com/uno1982/godot/issues/30)) and Screen Space hair
-  ([#28](https://github.com/uno1982/godot/issues/28); use Mesh mode in VR).
-  The light shafts, lens effects, Flow gas and screen-space fluid surface are
-  per eye.
+- **XR (stereo):** `PXTGI3D` is worked out once with the combined camera, not
+  per eye, so it's wrong in a headset
+  ([#30](https://github.com/uno1982/godot/issues/30)). The light shafts, lens
+  effects, Flow gas, screen-space fluid surface and Screen Space hair are per
+  eye.
 - **Not yet implemented:** articulations (`PxArticulation`), per-actor solver
   iteration counts and PhysX collision groups
   ([#8](https://github.com/uno1982/godot/issues/8)).

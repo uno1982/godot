@@ -56,8 +56,12 @@ HashMap<ObjectID, RID> PhysXGroomRenderEffect::proxies[LAYERS];
 Ref<QuadMesh> PhysXGroomRenderEffect::proxy_meshes[LAYERS];
 Ref<ShaderMaterial> PhysXGroomRenderEffect::proxy_materials[LAYERS];
 Ref<Shader> PhysXGroomRenderEffect::proxy_shader;
+Ref<Shader> PhysXGroomRenderEffect::proxy_shader_layered;
 Ref<Texture2DRD> PhysXGroomRenderEffect::hair_textures[TEXTURES];
+Ref<Texture2DArrayRD> PhysXGroomRenderEffect::hair_layers[TEXTURES];
 RID PhysXGroomRenderEffect::published[TEXTURES];
+uint32_t PhysXGroomRenderEffect::published_views = 1;
+bool PhysXGroomRenderEffect::proxy_layered = false;
 bool PhysXGroomRenderEffect::textures_hooked = false;
 bool PhysXGroomRenderEffect::proxies_shown = false;
 uint64_t PhysXGroomRenderEffect::ready_since = UINT64_MAX;
@@ -66,15 +70,32 @@ namespace {
 
 Ref<PhysXGroomRenderEffect> shared_effect;
 
-constexpr uint32_t PARAMS_FLOATS = 52;
+constexpr uint32_t PARAMS_FLOATS = 100;
 
+// Per view (eye): [0] alone for a mono camera.
 const char *PARAMS = R"(
 layout(set = 0, binding = 0, std140) uniform Params {
-	mat4 view; // world -> view
-	mat4 proj; // view -> clip, as the scene's depth was drawn
-	mat4 inv_proj;
-	ivec4 frame; // xy: the frame
+	mat4 view[2]; // world -> view
+	mat4 proj[2]; // view -> clip, as the scene's depth was drawn
+	mat4 inv_proj[2];
+	ivec4 frame; // xy: the frame, z: views
 } p;
+)";
+
+// The compute passes' images: 2D for a mono camera; under stereo (LAYERED) 2D arrays with a layer per eye.
+const char *IMAGES = R"(
+@LAYERED@
+#ifdef LAYERED
+#define IMAGE image2DArray
+#define UIMAGE uimage2DArray
+#define DEPTH_SAMPLER sampler2DArray
+#define AT(px) ivec3(px, view)
+#else
+#define IMAGE image2D
+#define UIMAGE uimage2D
+#define DEPTH_SAMPLER sampler2D
+#define AT(px) (px)
+#endif
 )";
 
 const char *PASS_NAMES[] = { "clear", "raster", "composite" };
@@ -86,43 +107,47 @@ const char *SHADERS[] = {
 #version 450
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 @PARAMS@
-layout(set = 0, binding = 1, r32ui) uniform restrict writeonly uimage2D coverage_img;
-layout(set = 0, binding = 2, r32ui) uniform restrict writeonly uimage2D depth_img;
-layout(set = 0, binding = 3, r32ui) uniform restrict writeonly uimage2D depth2_img;
+@IMAGES@
+layout(set = 0, binding = 1, r32ui) uniform restrict writeonly UIMAGE coverage_img;
+layout(set = 0, binding = 2, r32ui) uniform restrict writeonly UIMAGE depth_img;
+layout(set = 0, binding = 3, r32ui) uniform restrict writeonly UIMAGE depth2_img;
 
 void main() {
 	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	int view = int(gl_GlobalInvocationID.z);
 	if (any(greaterThanEqual(px, p.frame.xy))) {
 		return;
 	}
-	imageStore(coverage_img, px, uvec4(0));
-	imageStore(depth_img, px, uvec4(floatBitsToUint(1e30)));
-	imageStore(depth2_img, px, uvec4(floatBitsToUint(1e30)));
+	imageStore(coverage_img, AT(px), uvec4(0));
+	imageStore(depth_img, AT(px), uvec4(floatBitsToUint(1e30)));
+	imageStore(depth2_img, AT(px), uvec4(floatBitsToUint(1e30)));
 }
 )",
 	// PASS_RASTER: one strand segment per thread, as a band of its own width (at least a pixel's), each pixel taking the
 	// share of it the strand covers. Run three times per groom: adding up the coverage (in 1/256ths of a pixel) and
 	// keeping the nearest depth (atomic min of the float's bits: positive floats order like their bits); keeping the
-	// second nearest; then the two nearest strands writing what the proxies shade them with.
+	// second nearest; then the two nearest strands writing what the proxies shade them with. Under stereo a thread per
+	// segment and eye (each thread drawing both eyes, its points read once, measured 3% slower: longer threads).
 	R"(
 #[compute]
 #version 450
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 @PARAMS@
-layout(set = 0, binding = 1, r32ui) uniform restrict uimage2D coverage_img;
-layout(set = 0, binding = 2, r32ui) uniform restrict uimage2D depth_img;
+@IMAGES@
+layout(set = 0, binding = 1, r32ui) uniform restrict UIMAGE coverage_img;
+layout(set = 0, binding = 2, r32ui) uniform restrict UIMAGE depth_img;
 layout(set = 0, binding = 3, std430) restrict readonly buffer Points {
 	vec4 data[]; // 3 per point: position, radius | along, rank, last, - | self-shadowing
 };
-layout(set = 0, binding = 4) uniform sampler2D scene_depth;
-layout(set = 0, binding = 5, rgba16f) uniform restrict writeonly image2D hair_a;
-layout(set = 0, binding = 6, rgba16f) uniform restrict writeonly image2D hair_c;
-layout(set = 0, binding = 7, r32ui) uniform restrict uimage2D depth2_img;
-layout(set = 0, binding = 8, rgba16f) uniform restrict writeonly image2D hair_a2;
-layout(set = 0, binding = 9, rgba16f) uniform restrict writeonly image2D hair_c2;
-layout(set = 0, binding = 10, r32f) uniform restrict writeonly image2D front_cover_img;
-layout(set = 0, binding = 11, rgba16f) uniform restrict writeonly image2D hair_d;
-layout(set = 0, binding = 12, rgba16f) uniform restrict writeonly image2D hair_d2;
+layout(set = 0, binding = 4) uniform DEPTH_SAMPLER scene_depth;
+layout(set = 0, binding = 5, rgba16f) uniform restrict writeonly IMAGE hair_a;
+layout(set = 0, binding = 6, rgba16f) uniform restrict writeonly IMAGE hair_c;
+layout(set = 0, binding = 7, r32ui) uniform restrict UIMAGE depth2_img;
+layout(set = 0, binding = 8, rgba16f) uniform restrict writeonly IMAGE hair_a2;
+layout(set = 0, binding = 9, rgba16f) uniform restrict writeonly IMAGE hair_c2;
+layout(set = 0, binding = 10, r32f) uniform restrict writeonly IMAGE front_cover_img;
+layout(set = 0, binding = 11, rgba16f) uniform restrict writeonly IMAGE hair_d;
+layout(set = 0, binding = 12, rgba16f) uniform restrict writeonly IMAGE hair_d2;
 layout(set = 0, binding = 13) uniform sampler2D sim_points;
 
 layout(push_constant, std430) uniform Groom {
@@ -133,10 +158,12 @@ layout(push_constant, std430) uniform Groom {
 	vec4 tip; // tip color (linear), roughness
 } g;
 
+int view; // the eye (gl_GlobalInvocationID.z; 0 when mono)
+
 float scene_eye_depth(ivec2 px) {
-	float d = texelFetch(scene_depth, px, 0).r;
+	float d = texelFetch(scene_depth, AT(px), 0).r;
 	vec2 ndc = (vec2(px) + 0.5) / vec2(p.frame.xy) * 2.0 - 1.0;
-	vec4 v = p.inv_proj * vec4(ndc, d, 1.0);
+	vec4 v = p.inv_proj[view] * vec4(ndc, d, 1.0);
 	return -v.z / v.w;
 }
 
@@ -154,7 +181,7 @@ vec3 world_point(uint i) {
 }
 
 vec2 to_pixels(vec3 v) {
-	vec4 c = p.proj * vec4(v, 1.0);
+	vec4 c = p.proj[view] * vec4(v, 1.0);
 	return (c.xy / c.w * 0.5 + 0.5) * vec2(p.frame.xy);
 }
 
@@ -189,27 +216,27 @@ void shade_pixel(ivec2 px) {
 		return; // behind the scene's own geometry
 	}
 	if (g.info.y == 0) {
-		imageAtomicAdd(coverage_img, px, uint(cover * 256.0 + 0.5));
-		imageAtomicMin(depth_img, px, floatBitsToUint(eye));
+		imageAtomicAdd(coverage_img, AT(px), uint(cover * 256.0 + 0.5));
+		imageAtomicMin(depth_img, AT(px), floatBitsToUint(eye));
 		return;
 	}
-	uint nearest = imageLoad(depth_img, px).r;
+	uint nearest = imageLoad(depth_img, AT(px)).r;
 	if (g.info.y == 1) {
 		// Behind the nearest strand by more than float error: the next strand back.
 		float front = uintBitsToFloat(nearest);
 		if (eye > front + max(front * 1e-4, 1e-5)) {
-			imageAtomicMin(depth2_img, px, floatBitsToUint(eye));
+			imageAtomicMin(depth2_img, AT(px), floatBitsToUint(eye));
 		}
 		return;
 	}
 	bool first = nearest == floatBitsToUint(eye);
-	if (!first && imageLoad(depth2_img, px).r != floatBitsToUint(eye)) {
+	if (!first && imageLoad(depth2_img, AT(px)).r != floatBitsToUint(eye)) {
 		return;
 	}
 	float so = mix(s0, s1, s);
 	vec4 a1 = data[segment * 3u + 1u];
 	vec4 b1 = data[segment * 3u + 4u];
-	mat3 turn = mat3(p.view * g.model);
+	mat3 turn = mat3(p.view[view] * g.model);
 	turn = mat3(normalize(turn[0]), normalize(turn[1]), normalize(turn[2]));
 	// The groom's self-shadowing strength in: the lighting's exp(-strength * strands) is linear in the strands.
 	vec4 sh = turn_strands(mix(data[segment * 3u + 2u], data[segment * 3u + 5u], so), turn) * g.root.w;
@@ -220,32 +247,22 @@ void shade_pixel(ivec2 px) {
 	vec3 albedo = mix(g.root.rgb, g.tip.rgb, along) * mix(0.55, 1.0, smoothstep(0.0, 0.35, along));
 	vec4 look = vec4(albedo, g.tip.w + 2.0 * float(g.info.z));
 	if (first) {
-		imageStore(hair_a, px, a);
-		imageStore(hair_c, px, sh);
-		imageStore(hair_d, px, look);
-		imageStore(front_cover_img, px, vec4(cover));
+		imageStore(hair_a, AT(px), a);
+		imageStore(hair_c, AT(px), sh);
+		imageStore(hair_d, AT(px), look);
+		imageStore(front_cover_img, AT(px), vec4(cover));
 	} else {
-		imageStore(hair_a2, px, a);
-		imageStore(hair_c2, px, sh);
-		imageStore(hair_d2, px, look);
+		imageStore(hair_a2, AT(px), a);
+		imageStore(hair_c2, AT(px), sh);
+		imageStore(hair_d2, AT(px), look);
 	}
 }
 
-void main() {
-	segment = gl_GlobalInvocationID.x;
-	if (segment + 1u >= uint(g.info.x)) {
-		return;
-	}
-	vec4 a0 = data[segment * 3u];
-	vec4 a1 = data[segment * 3u + 1u];
-	if (a1.z > 0.5 || a1.y >= g.lod.x) {
-		return; // a strand's last point, or a strand not drawn at this distance
-	}
-	vec4 b0 = data[segment * 3u + 3u];
-	last_segment = data[segment * 3u + 4u].z > 0.5;
-	va = (p.view * vec4(world_point(segment), 1.0)).xyz;
-	vb = (p.view * vec4(world_point(segment + 1u), 1.0)).xyz;
-	// The part in front of the camera.
+// The segment in one eye: clipped to the part in front of it, then scanned along its longer axis on screen, each
+// column (row) through the band across it.
+void draw(vec3 world_a, vec3 world_b, vec3 w_before, vec3 w_after, float a_radius, float b_radius) {
+	va = (p.view[view] * vec4(world_a, 1.0)).xyz;
+	vb = (p.view[view] * vec4(world_b, 1.0)).xyz;
 	const float near = 0.01;
 	s0 = 0.0;
 	s1 = 1.0;
@@ -259,24 +276,21 @@ void main() {
 	}
 	if (g.info.y == 2) {
 		// At each point, the direction from the point before it to the one after (only one side at a strand's ends).
-		vec3 before = a1.x > 0.0 ? (p.view * vec4(world_point(segment - 1u), 1.0)).xyz : va;
-		vec3 after = last_segment ? vb : (p.view * vec4(world_point(segment + 2u), 1.0)).xyz;
-		ta = normalize(vb - before);
-		tb = normalize(after - va);
+		ta = normalize(vb - (p.view[view] * vec4(w_before, 1.0)).xyz);
+		tb = normalize((p.view[view] * vec4(w_after, 1.0)).xyz - va);
 	}
 	vec3 v0 = mix(va, vb, s0);
 	vec3 v1 = mix(va, vb, s1);
-	float ra = mix(a0.w, b0.w, s0) * g.lod.y * g.lod.z;
-	float rb = mix(a0.w, b0.w, s1) * g.lod.y * g.lod.z;
+	float ra = mix(a_radius, b_radius, s0) * g.lod.y * g.lod.z;
+	float rb = mix(a_radius, b_radius, s1) * g.lod.y * g.lod.z;
 	va = v0;
 	vb = v1;
 	pa = to_pixels(va);
 	pb = to_pixels(vb);
-	float to_px = abs(p.proj[1][1]) * float(p.frame.y);
+	float to_px = abs(p.proj[view][1][1]) * float(p.frame.y);
 	wa = 2.0 * ra * to_px * 0.5 / -va.z;
 	wb = 2.0 * rb * to_px * 0.5 / -vb.z;
 
-	// Scan along the segment's longer axis, each column (row) through the band across it.
 	vec2 d = pb - pa;
 	float ext = max(max(wa, wb), 1.0) * 0.5 + 1.0;
 	bool along_x = abs(d.x) >= abs(d.y);
@@ -305,6 +319,30 @@ void main() {
 		}
 	}
 }
+
+void main() {
+	segment = gl_GlobalInvocationID.x;
+	view = int(gl_GlobalInvocationID.z);
+	if (segment + 1u >= uint(g.info.x)) {
+		return;
+	}
+	vec4 a0 = data[segment * 3u];
+	vec4 a1 = data[segment * 3u + 1u];
+	if (a1.z > 0.5 || a1.y >= g.lod.x) {
+		return; // a strand's last point, or a strand not drawn at this distance
+	}
+	vec4 b0 = data[segment * 3u + 3u];
+	last_segment = data[segment * 3u + 4u].z > 0.5;
+	vec3 world_a = world_point(segment);
+	vec3 world_b = world_point(segment + 1u);
+	vec3 w_before = world_a;
+	vec3 w_after = world_b;
+	if (g.info.y == 2) {
+		w_before = a1.x > 0.0 ? world_point(segment - 1u) : world_a;
+		w_after = last_segment ? world_b : world_point(segment + 2u);
+	}
+	draw(world_a, world_b, w_before, w_after, a0.w, b0.w);
+}
 )",
 	// PASS_COMPOSITE: the added-up coverage as the share of the pixel the hair hides. Strands overlap at random, so a
 	// pixel two strands each half cover is three quarters covered, not all of it: Indiana Jones and the Great
@@ -314,24 +352,26 @@ void main() {
 #version 450
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 @PARAMS@
-layout(set = 0, binding = 1, r32ui) uniform restrict readonly uimage2D coverage_img;
-layout(set = 0, binding = 2, r32ui) uniform restrict readonly uimage2D depth_img;
-layout(set = 0, binding = 3, rgba16f) uniform restrict writeonly image2D hair_b;
-layout(set = 0, binding = 4, r32ui) uniform restrict readonly uimage2D depth2_img;
-layout(set = 0, binding = 5, r32f) uniform restrict readonly image2D front_cover_img;
+@IMAGES@
+layout(set = 0, binding = 1, r32ui) uniform restrict readonly UIMAGE coverage_img;
+layout(set = 0, binding = 2, r32ui) uniform restrict readonly UIMAGE depth_img;
+layout(set = 0, binding = 3, rgba16f) uniform restrict writeonly IMAGE hair_b;
+layout(set = 0, binding = 4, r32ui) uniform restrict readonly UIMAGE depth2_img;
+layout(set = 0, binding = 5, r32f) uniform restrict readonly IMAGE front_cover_img;
 
 void main() {
 	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	int view = int(gl_GlobalInvocationID.z);
 	if (any(greaterThanEqual(px, p.frame.xy))) {
 		return;
 	}
-	float x = float(imageLoad(coverage_img, px).r) / 256.0;
+	float x = float(imageLoad(coverage_img, AT(px)).r) / 256.0;
 	float cover = clamp(x - 0.5 * x * clamp(0.5 * x, 0.0, 1.0), 0.0, 1.0);
-	float eye = uintBitsToFloat(imageLoad(depth_img, px).r);
+	float eye = uintBitsToFloat(imageLoad(depth_img, AT(px)).r);
 	// The front strand's own share of the pixel, no more than the hair's: the rest is the strands behind it.
-	float front = cover > 0.0 ? min(imageLoad(front_cover_img, px).r, cover) : 0.0;
-	float eye2 = uintBitsToFloat(imageLoad(depth2_img, px).r);
-	imageStore(hair_b, px, vec4(eye, cover, front, eye2));
+	float front = cover > 0.0 ? min(imageLoad(front_cover_img, AT(px)).r, cover) : 0.0;
+	float eye2 = uintBitsToFloat(imageLoad(depth2_img, AT(px)).r);
+	imageStore(hair_b, AT(px), vec4(eye, cover, front, eye2));
 }
 )",
 };
@@ -350,13 +390,16 @@ void main() {
 #[fragment]
 #version 450
 @PARAMS@
-layout(set = 0, binding = 1, rgba16f) uniform restrict readonly image2D hair_b;
+layout(set = 0, binding = 1, rgba16f) uniform restrict readonly image2D hair_b; // this eye's
+layout(push_constant, std430) uniform Eye {
+	ivec4 view; // x: the eye
+} e;
 void main() {
 	vec4 b = imageLoad(hair_b, ivec2(gl_FragCoord.xy));
 	if (b.y < 0.5) {
 		discard;
 	}
-	vec4 c = p.proj * vec4(0.0, 0.0, -b.x, 1.0);
+	vec4 c = p.proj[e.view.x] * vec4(0.0, 0.0, -b.x, 1.0);
 	gl_FragDepth = c.z / c.w;
 }
 )";
@@ -370,13 +413,22 @@ shader_type spatial;
 render_mode blend_mix, depth_draw_never, depth_test_disabled, cull_disabled, skip_vertex_transform;
 )";
 const char *PROXY_SHADER_BODY = R"(
-uniform sampler2D hair_a : filter_nearest, repeat_disable;
-uniform sampler2D hair_b : filter_nearest, repeat_disable;
-uniform sampler2D hair_c : filter_nearest, repeat_disable;
-uniform sampler2D hair_a2 : filter_nearest, repeat_disable;
-uniform sampler2D hair_c2 : filter_nearest, repeat_disable;
-uniform sampler2D hair_d : filter_nearest, repeat_disable;
-uniform sampler2D hair_d2 : filter_nearest, repeat_disable;
+@LAYERED@
+#ifdef LAYERED
+// Stereo: a layer per view (eye); VIEW_INDEX picks this one's.
+#define HAIR_SAMPLER sampler2DArray
+#define HAIR(t) texture(t, vec3(SCREEN_UV, float(VIEW_INDEX)))
+#else
+#define HAIR_SAMPLER sampler2D
+#define HAIR(t) texture(t, SCREEN_UV)
+#endif
+uniform HAIR_SAMPLER hair_a : filter_nearest, repeat_disable;
+uniform HAIR_SAMPLER hair_b : filter_nearest, repeat_disable;
+uniform HAIR_SAMPLER hair_c : filter_nearest, repeat_disable;
+uniform HAIR_SAMPLER hair_a2 : filter_nearest, repeat_disable;
+uniform HAIR_SAMPLER hair_c2 : filter_nearest, repeat_disable;
+uniform HAIR_SAMPLER hair_d : filter_nearest, repeat_disable;
+uniform HAIR_SAMPLER hair_d2 : filter_nearest, repeat_disable;
 uniform int layer = 0;
 
 void vertex() {
@@ -387,7 +439,7 @@ void vertex() {
 }
 
 void fragment() {
-	vec4 b = texture(hair_b, SCREEN_UV);
+	vec4 b = HAIR(hair_b);
 	float cover = b.y;
 	float front = b.z;
 	float alpha;
@@ -398,17 +450,17 @@ void fragment() {
 	if (layer == 0) {
 		alpha = front;
 		eye = b.x;
-		a = texture(hair_a, SCREEN_UV);
-		sh = texture(hair_c, SCREEN_UV);
-		d = texture(hair_d, SCREEN_UV);
+		a = HAIR(hair_a);
+		sh = HAIR(hair_c);
+		d = HAIR(hair_d);
 	} else {
 		// Under the front strand's share, blended over: what covers the rest of the hair's.
 		alpha = front < 0.999 ? max(cover - front, 0.0) / (1.0 - front) : 0.0;
 		bool behind = b.w < 1e29;
 		eye = behind ? b.w : b.x;
-		a = behind ? texture(hair_a2, SCREEN_UV) : texture(hair_a, SCREEN_UV);
-		sh = behind ? texture(hair_c2, SCREEN_UV) : texture(hair_c, SCREEN_UV);
-		d = behind ? texture(hair_d2, SCREEN_UV) : texture(hair_d, SCREEN_UV);
+		a = behind ? HAIR(hair_a2) : HAIR(hair_a);
+		sh = behind ? HAIR(hair_c2) : HAIR(hair_c);
+		d = behind ? HAIR(hair_d2) : HAIR(hair_d);
 	}
 	if (alpha <= 0.002) {
 		discard;
@@ -478,10 +530,14 @@ void PhysXGroomRenderEffect::attach_world(World3D *p_world) {
 	}
 	if (proxy_shader.is_null()) {
 		proxy_shader.instantiate();
-		proxy_shader->set_code(String(PROXY_SHADER_HEAD) + GROOM_SHADING_COMMON + PROXY_SHADER_BODY + GROOM_SHADING_LIGHT);
+		proxy_shader->set_code(String(PROXY_SHADER_HEAD) + GROOM_SHADING_COMMON + String(PROXY_SHADER_BODY).replace("@LAYERED@", "") + GROOM_SHADING_LIGHT);
+		proxy_shader_layered.instantiate();
+		proxy_shader_layered->set_code(String(PROXY_SHADER_HEAD) + GROOM_SHADING_COMMON + String(PROXY_SHADER_BODY).replace("@LAYERED@", "#define LAYERED") + GROOM_SHADING_LIGHT);
+		proxy_layered = false;
 		const char *names[TEXTURES] = { "hair_a", "hair_b", "hair_c", "hair_a2", "hair_c2", "hair_d", "hair_d2" };
 		for (int i = 0; i < TEXTURES; i++) {
 			hair_textures[i].instantiate();
+			hair_layers[i].instantiate();
 		}
 		for (int l = 0; l < LAYERS; l++) {
 			proxy_materials[l].instantiate();
@@ -540,19 +596,41 @@ void PhysXGroomRenderEffect::_update_proxy(Camera3D *p_camera) {
 	}
 	RID textures[TEXTURES];
 	bool found = false;
+	uint32_t views = 1;
 	{
 		MutexLock lock(mutex);
 		for (int i = 0; i < TEXTURES; i++) {
 			textures[i] = published[i];
 		}
+		views = published_views;
 		found = !grooms.is_empty();
+	}
+	// Mono or stereo targets: the matching build of the shader, reading the matching texture type.
+	const char *names[TEXTURES] = { "hair_a", "hair_b", "hair_c", "hair_a2", "hair_c2", "hair_d", "hair_d2" };
+	const bool layered = views > 1;
+	if (layered != proxy_layered) {
+		proxy_layered = layered;
+		textures_hooked = false;
+		for (int l = 0; l < LAYERS; l++) {
+			proxy_materials[l]->set_shader(layered ? proxy_shader_layered : proxy_shader);
+			for (int i = 0; i < TEXTURES; i++) {
+				proxy_materials[l]->set_shader_parameter(names[i], layered ? Ref<Texture>(hair_layers[i]) : Ref<Texture>(hair_textures[i]));
+			}
+		}
 	}
 	bool hooked = true;
 	for (int i = 0; i < TEXTURES; i++) {
-		if (textures[i].is_valid() && hair_textures[i]->get_texture_rd_rid() != textures[i]) {
-			hair_textures[i]->set_texture_rd_rid(textures[i]);
+		if (layered) {
+			if (textures[i].is_valid() && hair_layers[i]->get_texture_rd_rid() != textures[i]) {
+				hair_layers[i]->set_texture_rd_rid(textures[i]);
+			}
+			hooked = hooked && hair_layers[i]->get_texture_rd_rid().is_valid();
+		} else {
+			if (textures[i].is_valid() && hair_textures[i]->get_texture_rd_rid() != textures[i]) {
+				hair_textures[i]->set_texture_rd_rid(textures[i]);
+			}
+			hooked = hooked && hair_textures[i]->get_texture_rd_rid().is_valid();
 		}
-		hooked = hooked && hair_textures[i]->get_texture_rd_rid().is_valid();
 	}
 	textures_hooked = textures_hooked || hooked;
 	// Shown two frames after the textures are hooked up (the hookup lands on the render thread a frame later).
@@ -590,9 +668,12 @@ void PhysXGroomRenderEffect::free_shared() {
 		proxy_materials[l].unref();
 	}
 	proxy_shader.unref();
+	proxy_shader_layered.unref();
 	for (int i = 0; i < TEXTURES; i++) {
 		hair_textures[i].unref();
+		hair_layers[i].unref();
 	}
+	proxy_layered = false;
 	textures_hooked = false;
 	proxies_shown = false;
 	ready_since = UINT64_MAX;
@@ -625,12 +706,14 @@ PhysXGroomRenderEffect::~PhysXGroomRenderEffect() {
 		if (depth_shader.is_valid()) {
 			rd->free_rid(depth_shader);
 		}
-		for (int i = 0; i < PASS_COUNT; i++) {
-			if (pipelines[i].is_valid()) {
-				rd->free_rid(pipelines[i]);
-			}
-			if (shaders[i].is_valid()) {
-				rd->free_rid(shaders[i]);
+		for (int l = 0; l < 2; l++) {
+			for (int i = 0; i < PASS_COUNT; i++) {
+				if (pipelines[l][i].is_valid()) {
+					rd->free_rid(pipelines[l][i]);
+				}
+				if (shaders[l][i].is_valid()) {
+					rd->free_rid(shaders[l][i]);
+				}
 			}
 		}
 		for (RID r : { point_sampler, params_buffer, no_sim_points }) {
@@ -641,27 +724,33 @@ PhysXGroomRenderEffect::~PhysXGroomRenderEffect() {
 	});
 }
 
-bool PhysXGroomRenderEffect::_ensure(RenderingDevice *p_rd) {
-	if (pipelines[PASS_COMPOSITE].is_valid()) {
+bool PhysXGroomRenderEffect::_ensure(RenderingDevice *p_rd, bool p_layered) {
+	const int l = p_layered ? 1 : 0;
+	if (pipelines[l][PASS_COMPOSITE].is_valid()) {
 		return true;
 	}
-	if (failed) {
+	if (failed[l]) {
 		return false;
 	}
-	failed = true;
+	failed[l] = true;
 	for (int i = 0; i < PASS_COUNT; i++) {
 		Ref<RDShaderFile> file;
 		file.instantiate();
-		const String source = String(SHADERS[i]).replace("@PARAMS@", PARAMS);
-		ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(source) != OK, false, vformat("PhysXGroom3D: screen-space %s shader failed to compile.", PASS_NAMES[i]));
+		const String source = String(SHADERS[i]).replace("@PARAMS@", PARAMS).replace("@IMAGES@", IMAGES).replace("@LAYERED@", p_layered ? "#define LAYERED" : "");
+		const Error parsed = file->parse_versions_from_text(source);
 		Ref<RDShaderSPIRV> spirv = file->get_spirv();
+		ERR_FAIL_COND_V_MSG(parsed != OK && spirv.is_null(), false, vformat("PhysXGroom3D: screen-space %s shader failed to parse: %s", PASS_NAMES[i], file->get_base_error()));
 		ERR_FAIL_COND_V(spirv.is_null(), false);
 		const String err = spirv->get_stage_compile_error(RD::SHADER_STAGE_COMPUTE);
 		ERR_FAIL_COND_V_MSG(!err.is_empty(), false, vformat("PhysXGroom3D: screen-space %s shader: %s", PASS_NAMES[i], err));
-		shaders[i] = p_rd->shader_create_from_spirv(file->get_spirv_stages());
-		ERR_FAIL_COND_V(!shaders[i].is_valid(), false);
-		pipelines[i] = p_rd->compute_pipeline_create(shaders[i]);
-		ERR_FAIL_COND_V(!pipelines[i].is_valid(), false);
+		shaders[l][i] = p_rd->shader_create_from_spirv(file->get_spirv_stages());
+		ERR_FAIL_COND_V(!shaders[l][i].is_valid(), false);
+		pipelines[l][i] = p_rd->compute_pipeline_create(shaders[l][i]);
+		ERR_FAIL_COND_V(!pipelines[l][i].is_valid(), false);
+	}
+	if (depth_shader.is_valid()) {
+		failed[l] = false;
+		return true; // the other build made what both share
 	}
 	{
 		Ref<RDShaderFile> file;
@@ -685,11 +774,11 @@ bool PhysXGroomRenderEffect::_ensure(RenderingDevice *p_rd) {
 	tf.height = 1;
 	tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_UPDATE_BIT;
 	no_sim_points = p_rd->texture_create(tf, RD::TextureView());
-	failed = false;
+	failed[l] = false;
 	return true;
 }
 
-void PhysXGroomRenderEffect::_write_depth(RenderingDevice *p_rd, const RID &p_depth, const RD::Uniform &p_params) {
+void PhysXGroomRenderEffect::_write_depth(RenderingDevice *p_rd, const RID &p_depth, uint32_t p_view, const RD::Uniform &p_params) {
 	// A depth buffer that can't be drawn into (a resolved copy under MSAA): the hair just doesn't hide what's behind it.
 	if (!(p_rd->texture_get_format(p_depth).usage_bits & RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
 		return;
@@ -710,17 +799,26 @@ void PhysXGroomRenderEffect::_write_depth(RenderingDevice *p_rd, const RID &p_de
 		ERR_FAIL_COND(!created.is_valid());
 		pipeline = &depth_pipelines.insert(format, created)->value;
 	}
-	const RID set = p_rd->uniform_set_create(Vector<RD::Uniform>({ p_params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, hair[1]) }), depth_shader, 0);
+	const RID set = p_rd->uniform_set_create(Vector<RD::Uniform>({ p_params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, hair_b_layer[p_view]) }), depth_shader, 0);
 	ERR_FAIL_COND(!set.is_valid());
+	const int32_t eye[4] = { (int32_t)p_view, 0, 0, 0 };
 	const RD::DrawListID list = p_rd->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL);
 	p_rd->draw_list_bind_render_pipeline(list, *pipeline);
 	p_rd->draw_list_bind_uniform_set(list, set, 0);
+	p_rd->draw_list_set_push_constant(list, eye, sizeof(eye));
 	p_rd->draw_list_draw(list, false, 1, 3);
 	p_rd->draw_list_end();
 	p_rd->free_rid(set);
 }
 
 void PhysXGroomRenderEffect::_free_targets(RenderingDevice *p_rd, bool p_now) {
+	// The per-eye views of hair_b go with it (freed before it).
+	for (uint32_t v = 0; v < MAX_VIEWS; v++) {
+		if (hair_b_layer[v].is_valid() && hair_b_layer[v] != hair[1]) {
+			p_rd->free_rid(hair_b_layer[v]);
+		}
+		hair_b_layer[v] = RID();
+	}
 	for (RID *r : { &coverage_u, &depth_u, &depth2_u, &front_cover, &hair[0], &hair[1], &hair[2], &hair[3], &hair[4], &hair[5], &hair[6] }) {
 		if (r->is_valid()) {
 			if (p_now) {
@@ -733,15 +831,22 @@ void PhysXGroomRenderEffect::_free_targets(RenderingDevice *p_rd, bool p_now) {
 		}
 	}
 	frame_size = Size2i();
+	frame_views = 0;
 }
 
-void PhysXGroomRenderEffect::_ensure_targets(RenderingDevice *p_rd, const Size2i &p_frame) {
-	if (p_frame == frame_size && coverage_u.is_valid()) {
+void PhysXGroomRenderEffect::_ensure_targets(RenderingDevice *p_rd, const Size2i &p_frame, uint32_t p_views) {
+	if (p_frame == frame_size && p_views == frame_views && coverage_u.is_valid()) {
 		return;
 	}
 	_free_targets(p_rd, false);
 	frame_size = p_frame;
+	frame_views = p_views;
+	// Under stereo a layer per eye (the proxies read theirs by VIEW_INDEX); mono stays plain 2D (Godot's array texture
+	// resource takes 2 layers or more).
+	const bool layered = p_views > 1;
 	RD::TextureFormat tf;
+	tf.texture_type = layered ? RD::TEXTURE_TYPE_2D_ARRAY : RD::TEXTURE_TYPE_2D;
+	tf.array_layers = p_views;
 	tf.width = p_frame.x;
 	tf.height = p_frame.y;
 	tf.format = RD::DATA_FORMAT_R32_UINT;
@@ -757,25 +862,30 @@ void PhysXGroomRenderEffect::_ensure_targets(RenderingDevice *p_rd, const Size2i
 	for (int i = 0; i < TEXTURES; i++) {
 		hair[i] = p_rd->texture_create(tf, RD::TextureView());
 		// No hair anywhere until the passes have run.
-		p_rd->texture_clear(hair[i], Color(0, 0, 0, 0), 0, 1, 0, 1);
+		p_rd->texture_clear(hair[i], Color(0, 0, 0, 0), 0, 1, 0, p_views);
+	}
+	for (uint32_t v = 0; v < p_views; v++) {
+		hair_b_layer[v] = layered ? p_rd->texture_create_shared_from_slice(RD::TextureView(), hair[1], v, 0) : hair[1];
 	}
 	MutexLock lock(mutex);
 	for (int i = 0; i < TEXTURES; i++) {
 		published[i] = hair[i];
 	}
+	published_views = p_views;
 }
 
-void PhysXGroomRenderEffect::_dispatch(RenderingDevice *p_rd, int p_pass, const Vector<RD::Uniform> &p_uniforms, uint32_t p_x, uint32_t p_y, const void *p_push, uint32_t p_push_size) {
-	const RID set = p_rd->uniform_set_create(p_uniforms, shaders[p_pass], 0);
+void PhysXGroomRenderEffect::_dispatch(RenderingDevice *p_rd, bool p_layered, int p_pass, const Vector<RD::Uniform> &p_uniforms, uint32_t p_x, uint32_t p_y, uint32_t p_z, const void *p_push, uint32_t p_push_size) {
+	const int l = p_layered ? 1 : 0;
+	const RID set = p_rd->uniform_set_create(p_uniforms, shaders[l][p_pass], 0);
 	ERR_FAIL_COND(!set.is_valid());
 	// Its own compute list per pass: the next pass then sees this one's writes.
 	const RD::ComputeListID list = p_rd->compute_list_begin();
-	p_rd->compute_list_bind_compute_pipeline(list, pipelines[p_pass]);
+	p_rd->compute_list_bind_compute_pipeline(list, pipelines[l][p_pass]);
 	p_rd->compute_list_bind_uniform_set(list, set, 0);
 	if (p_push != nullptr) {
 		p_rd->compute_list_set_push_constant(list, p_push, p_push_size);
 	}
-	p_rd->compute_list_dispatch(list, p_x, p_y, 1);
+	p_rd->compute_list_dispatch(list, p_x, p_y, p_z);
 	p_rd->compute_list_end();
 	p_rd->free_rid(set);
 }
@@ -838,7 +948,13 @@ void PhysXGroomRenderEffect::_render(int p_callback_type, const RenderData *p_re
 	}
 	RenderSceneBuffersRD *buffers = Object::cast_to<RenderSceneBuffersRD>(p_render_data->get_render_scene_buffers().ptr());
 	RenderSceneDataRD *scene = Object::cast_to<RenderSceneDataRD>(p_render_data->get_render_scene_data());
-	if (buffers == nullptr || scene == nullptr || rd == nullptr || !_ensure(rd)) {
+	if (buffers == nullptr || scene == nullptr || rd == nullptr) {
+		return;
+	}
+	// An XR camera: each eye its own projection, depth slice and layer of the targets.
+	const uint32_t views = MIN(MAX(buffers->get_view_count(), 1u), MAX_VIEWS);
+	const bool stereo = views > 1;
+	if (!_ensure(rd, stereo)) {
 		return;
 	}
 	const Size2i frame = buffers->get_internal_size();
@@ -846,7 +962,7 @@ void PhysXGroomRenderEffect::_render(int p_callback_type, const RenderData *p_re
 	if (frame.x <= 0 || frame.y <= 0 || !depth.is_valid()) {
 		return;
 	}
-	_ensure_targets(rd, frame);
+	_ensure_targets(rd, frame, views);
 
 	for (const Draw &draw : draws) {
 		if (draw.points.is_empty()) {
@@ -863,19 +979,24 @@ void PhysXGroomRenderEffect::_render(int p_callback_type, const RenderData *p_re
 	}
 
 	const Transform3D cam = scene->get_cam_transform();
-	const Projection proj = scene->get_cam_projection();
 	float f[PARAMS_FLOATS] = {};
-	put_matrix(f + 0, Projection(cam.affine_inverse()));
-	put_matrix(f + 16, proj);
-	put_matrix(f + 32, proj.inverse());
-	const int32_t ints[4] = { frame.x, frame.y, 0, 0 };
-	memcpy(f + 48, ints, sizeof(ints));
+	for (uint32_t v = 0; v < views; v++) {
+		// An eye: the camera's view and the eye's projection (which has the eye's offset in it, as Godot's scene shaders
+		// take them).
+		const Projection proj = stereo ? scene->get_view_projection(v) : scene->get_cam_projection();
+		put_matrix(f + 0 + 16 * v, Projection(cam.affine_inverse()));
+		put_matrix(f + 32 + 16 * v, proj);
+		put_matrix(f + 64 + 16 * v, proj.inverse());
+	}
+	const int32_t ints[4] = { frame.x, frame.y, (int32_t)views, 0 };
+	memcpy(f + 96, ints, sizeof(ints));
 	rd->buffer_update(params_buffer, 0, sizeof(f), f);
 
+	rd->capture_timestamp("PhysXGroom screen-space begin");
 	const uint32_t fx = (frame.x + 7) / 8;
 	const uint32_t fy = (frame.y + 7) / 8;
 	const RD::Uniform params(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, params_buffer);
-	_dispatch(rd, PASS_CLEAR, { params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, coverage_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, depth_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, depth2_u) }, fx, fy, nullptr, 0);
+	_dispatch(rd, stereo, PASS_CLEAR, { params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, coverage_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, depth_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, depth2_u) }, fx, fy, views, nullptr, 0);
 	for (int mode = 0; mode < 3; mode++) {
 		for (const Draw &draw : draws) {
 			const GpuGroom *gpu = gpu_grooms.getptr(draw.id);
@@ -912,11 +1033,15 @@ void PhysXGroomRenderEffect::_render(int p_callback_type, const RenderData *p_re
 			push.tip[1] = tip.g;
 			push.tip[2] = tip.b;
 			push.tip[3] = draw.look.roughness;
-			_dispatch(rd, PASS_RASTER, { params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, coverage_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, depth_u), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, gpu->buffer), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 4, Vector<RID>({ point_sampler, depth })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 5, hair[0]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 6, hair[2]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 7, depth2_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 8, hair[3]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 9, hair[4]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 10, front_cover), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 11, hair[5]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 12, hair[6]), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 13, Vector<RID>({ point_sampler, simulated ? draw.sim_points : no_sim_points })) }, (gpu->point_count + 63) / 64, 1, &push, sizeof(push));
+			_dispatch(rd, stereo, PASS_RASTER, { params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, coverage_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, depth_u), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, gpu->buffer), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 4, Vector<RID>({ point_sampler, depth })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 5, hair[0]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 6, hair[2]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 7, depth2_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 8, hair[3]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 9, hair[4]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 10, front_cover), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 11, hair[5]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 12, hair[6]), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 13, Vector<RID>({ point_sampler, simulated ? draw.sim_points : no_sim_points })) }, (gpu->point_count + 63) / 64, 1, views, &push, sizeof(push));
 		}
 	}
-	_dispatch(rd, PASS_COMPOSITE, { params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, coverage_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, depth_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, hair[1]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, depth2_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 5, front_cover) }, fx, fy, nullptr, 0);
-	_write_depth(rd, depth, params);
+	_dispatch(rd, stereo, PASS_COMPOSITE, { params, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, coverage_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, depth_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, hair[1]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, depth2_u), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 5, front_cover) }, fx, fy, views, nullptr, 0);
+	// Into each eye's own depth (a framebuffer of the whole layered target would be multiview).
+	for (uint32_t v = 0; v < views; v++) {
+		_write_depth(rd, stereo ? buffers->get_depth_texture(v) : depth, v, params);
+	}
+	rd->capture_timestamp("PhysXGroom screen-space end");
 
 	// Retired targets the proxy can no longer be reading.
 	for (uint32_t i = 0; i < retired.size();) {

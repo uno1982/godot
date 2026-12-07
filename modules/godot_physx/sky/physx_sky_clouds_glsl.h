@@ -331,27 +331,31 @@ float ign(vec2 px, float frame) {
 // the ground dips under the bottom and comes back up into the layer (the air under it is empty: marched as empty
 // steps). Ending it at the bottom left the clouds beyond the dip out: a line at the bottom's horizon, between rays
 // just above it (on through the layer) and just below (ending where they leave it).
+// A camera on a boundary (within float rounding of it) has the near root there at about 0, of either sign: the far
+// root says whether the ray goes through, and the near one is clamped. (Testing the near root's sign made every
+// cloud vanish for a frame at the layer's top, 0.5 m thick at Earth's radius, and speckled rings over the ground.)
 vec2 layer_span(vec3 o, vec3 d, bool p_ground) {
 	vec2 t_top = ray_sphere(o, d, C.layer.y);
 	vec2 t_bottom = ray_sphere(o, d, C.layer.x);
 	float r = length(o);
 	float t0;
 	float t1;
-	bool into_ground = t_bottom.x > 0.0 && ray_sphere(o, d, C.layer.z).x > 0.0;
+	bool into_ground = t_bottom.y > 0.0 && ray_sphere(o, d, C.layer.z).x > 0.0;
 	if (r < C.layer.x) {
 		if (p_ground && ray_sphere(o, d, C.layer.z).x > 0.0) {
 			return vec2(0.0);
 		}
-		t0 = t_bottom.y;
+		t0 = max(t_bottom.y, 0.0);
 		t1 = t_top.y;
 	} else if (r < C.layer.y) {
 		t0 = 0.0;
-		t1 = into_ground ? t_bottom.x : t_top.y;
+		t1 = into_ground ? max(t_bottom.x, 0.0) : t_top.y;
 	} else {
-		if (t_top.x < 0.0) {
+		t0 = max(t_top.x, 0.0);
+		// (A ray leaving a camera on the top grazes it for well under a meter: no cloud there.)
+		if (t_top.y < t0 + 1e-3) {
 			return vec2(0.0);
 		}
-		t0 = t_top.x;
 		t1 = into_ground ? t_bottom.x : t_top.y;
 	}
 	return vec2(t0, min(t1, t0 + C.layer.w));

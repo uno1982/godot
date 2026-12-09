@@ -1576,10 +1576,107 @@ can fold its position into one tile and light a whole seabed.
 Runs on any GPU with compute support, no CUDA needed. Without compute (e.g.
 headless) the surface stays flat and `sample_height()` returns `water_level`.
 
+## Flowing water — `PhysXFlowingWater3D` (experimental)
+
+Water that flows over terrain which can change while the game runs: rivers
+running down a valley, lakes filling hollows, a flood finding its way through
+a channel the moment one is dug. A square grid of `grid_resolution` cells of
+`cell_size` (centered on the node) holds a depth of water per cell over the
+ground, stepped on the GPU every physics tick: the shallow water equations on a
+staggered grid (after Chentanez and Müller 2010) with momentum-conserving
+advection (Stelling and Duinmeijer 2003), so water runs out over dry ground at
+the right speed (a dam break's front, and the depth at the dam, follow Ritter's
+solution). Water is never made or lost, depth never goes negative, and the cost
+depends on the grid, not on how much water there is: about 0.04 ms a tick at
+256 by 256 cells and 0.3 ms at 1024 by 1024 (RTX 5070).
+
+The ground comes from the static collision under the water by default
+(`terrain_collision_mask`): the top of the first static body straight down at
+each cell, so any terrain system with collision works (mesh terrains, a terrain
+plugin's, CSG), and buildings and walls hold the water back; moving bodies
+aren't ground. Call `refresh_terrain()` after changing it. Or set `terrain` to
+a `CollisionShape3D` with a `HeightMapShape3D`: the shape is read again
+whenever it changes, so digging is just editing its `map_data`: each cell keeps
+its water, ground raised under water lifts it and it runs off, a channel cut
+through a ridge drains the lake behind it. `set_terrain_heights()` sets the
+ground directly instead (a voxel world's top surface, say).
+
+Water comes from `water_level` (`fill_on_start`), `PhysXWaterSource3D` nodes
+(springs, pipes and drains placed in the scene: `rate` in cubic meters a second,
+negative drains, over a disc of `radius`; they feed the water above them in the
+tree, or the one whose grid they're over, and can be moved or animated),
+`add_source()` (the same from a script), `add_water()`, `fill()` and the edges
+(`edge_mode`: walls, a sea at `water_level` beyond them, or open). `friction`
+is the bed's roughness (quadratic, as in Manning's law) and `damping` lets still
+water settle. The water renders as a mesh with a vertex per cell, raised to the
+surface, with `water_material` (the default: light through the water fading
+with depth, the sky's reflection, a soft clear edge at the shore, and wet
+ground where the water has been, drying over `wet_ground_dry_time`; wind waves
+from the same FFT wind sea as `PhysXWaterSurface3D` (`wind_speed`,
+`wind_direction`, `wind_fetch`, on a repeating `wind_tile_size` tile; light
+only, they don't move what floats), and on running water ripples carried by
+the current, with a fine chop rolling down shallow sheets and freshly poured
+water). Foam forms
+where the water churns (shear, currents meeting, drops; `foam_amount`), is
+carried downstream by the current and fades over `foam_lifetime`, so still
+water such as a lake's shore stays clear. `sample_height()`, `sample_depth()`
+and `sample_velocity()` read it on the CPU a frame or two behind
+(`cpu_readback`).
+
+In the editor the inspector's **Simulate** button runs the water in place
+(`set_editor_simulating()`), so a river can be laid out by moving sources and
+ground while it flows. **Bake** saves the water as it is
+(`capture_state()`) to `<scene>_<node>_water.res` next to the scene and sets
+`baked_state`: the game then starts with the river already running instead of
+filling from `water_level`. **Clear Bake** goes back to the fill. A bake is
+only used while `grid_resolution` matches it. The node's gizmo outlines the grid (and the
+level it fills to), and configuration warnings flag a grid with no ground
+under it or a bake that no longer fits.
+
+One water surface per column of cells: no water under overhangs or in caves.
+Needs a `RenderingDevice` (Forward+ or Mobile); headless, the water stays as it
+started.
+
+`PhysXBuoyancy3D` and `PhysXBoat3D` float on it as on a `PhysXWaterSurface3D`
+(both are `PhysXWaterBody3D`s): the buoyancy's drag works on a body's speed
+through the water, so a river carries what floats on it downstream. What
+floats makes ripples (`submit_sphere()`, as on `PhysXWaterSurface3D`): they
+spread from it at the speed waves have in water that deep, are carried along by
+the current and die away (`body_ripple_amplitude`, `body_ripple_damping`), in a
+window `body_ripple_window` meters across that follows the camera,
+`body_ripple_cell_size` apart (`body_ripples` off: none); a log, longer than it
+is wide, makes them along its whole length. Short ripples travel
+slower than long ones, as on real water (`body_ripple_dispersion`; off, all go
+at the long waves' speed), which is what lets a slow boat leave a wake.
+
+A boat's `PhysXWaterWake3D` makes its wake in those same ripples: the hull
+presses down along its keel, raises a ridge at the bow and leaves foam lines and
+propeller foam, so the wake drifts with the current, stops at the banks and
+shows in the caustics. It lasts as long as the ripples do
+(`body_ripple_damping`), and the water takes up to four hulls at a time.
+Floaters don't ride these ripples: `sample_height()` is the flow's surface.
+
+`caustics_enabled` (off by default) draws caustics as `PhysXWaterSurface3D`
+does: a light-space map along `caustics_sun_direction`, over a square
+`caustics_window` meters wide ahead of the camera, focused by the flow's own
+slopes, the bodies' ripples and the wind's waves (calmed in shallow and running
+water, as the material calms them), `caustics_reference_depth` below the
+surface. A ground material samples it with the same uniforms as the lake demo's
+receiver; `add_caustics_receiver()` keeps a material's up to date, or read
+`get_caustics_texture()` and its basis (`get_caustics_origin()`,
+`get_caustics_light_right()` / `_up()`, `get_caustics_half_extent()`)
+yourself. Green says whether a spot's sunlight came through water: multiply by
+it, or a bank beside the water gets light that never went through it. The
+pass costs too little to measure in the flowing water demo (RTX 5070). The
+current's procedural ripples don't focus light yet, so a running river shows
+fewer caustics than still water.
+
 ## Boats — `PhysXBuoyancy3D`, `PhysXBoat3D`, `PhysXWaterWake3D`, `PhysXWaterSpray3D`
 
 Four nodes, each a child of a `RigidBody3D`, that float and drive it on a
-`PhysXWaterSurface3D`. Buoyancy and the boat only apply `RigidBody3D` forces,
+`PhysXWaterSurface3D` (or a `PhysXFlowingWater3D`: `water_surface_path` takes
+either; left empty, the buoyancy floats on the water the body is in, so a boat
+scene dropped into any level with water floats without wiring). Buoyancy and the boat only apply `RigidBody3D` forces,
 so they work with whichever physics engine is selected, Jolt included.
 
 - **`PhysXBuoyancy3D`** floats the body: sample points on the hull (six from
@@ -1705,6 +1802,15 @@ For deterministic lockstep multiplayer, use the Jolt backend.
   canceling the other side's bounce. Friction matches Godot's rule (`rough`
   wins), except that a `rough` material against a higher-friction one gets the
   higher friction.
+- **Flowing water (`PhysXFlowingWater3D`)** is experimental. What floats on it
+  makes ripples but doesn't hold the water back or push it aside: logs can't dam
+  a river (static bodies and raised ground do). Floaters ride its surface, not
+  the ripples, boat wakes or wind waves drawn on it. `PhysXBoat3D`'s motor and
+  hull drag don't take the current into account (`PhysXBuoyancy3D`'s drag does).
+  The grid doesn't follow the camera, and the water ends at its edge.
+- **Rolling floaters.** `PhysXBuoyancy3D`'s default points are on the underside
+  of the body, so a ball or a log that rolls over sinks deeper: give those
+  `sample_points` all round (and a `hull_area`), as the flowing water demo does.
 - **Hair (`PhysXGroom3D`)** simulation keeps strands off capsules and
   spheres only (no boxes, meshes or the floor) and off at most 16 of them,
   and the strands don't collide with each other. Screen Space hair writes its
@@ -1830,7 +1936,7 @@ For deterministic lockstep multiplayer, use the Jolt backend.
 | `nodes/` | `PhysXParticleFluid3D`, `PhysXGranular3D`, `PhysXCloth3D`, `PhysXChunkEmitter3D` |
 | `particles/` | the MPM fluid/granular compute solvers and their GLSL shaders |
 | `vehicle/` | `PhysXVehicle3D`, `PhysXMotorcycle3D`, `PhysXTank3D`, `PhysXVehicleWheel3D` and the `PxVehicle2` glue |
-| `water/` | `PhysXWaterSurface3D` and its ripple / FFT ocean / caustics compute and draw passes; `PhysXBuoyancy3D`, `PhysXBoat3D`, `PhysXWaterWake3D` (and its wake compute pass) and `PhysXWaterSpray3D` |
+| `water/` | `PhysXWaterSurface3D` and its ripple / FFT ocean / caustics compute and draw passes; `PhysXFlowingWater3D` (the shallow water solver, its ripples and caustics) and `PhysXWaterSource3D`; `PhysXBuoyancy3D`, `PhysXBoat3D`, `PhysXWaterWake3D` (and its wake compute pass) and `PhysXWaterSpray3D` |
 | `flow/` | `PhysXFlow3D`, `PhysXFlowEmitter3D`, `PhysXFlowRenderEffect`, and Flow's context on Godot's `RenderingDevice` — optional, gated on `flow_sdk=` (see Building above) |
 | `blast/` | `PhysXDestructible3D`, `PhysXBlastAsset`, and the NvBlast fracture-authoring bridge — optional, gated on `blast_sdk=` (see Building above) |
 | `editor/` | viewport gizmos for the fluid and cloth nodes; the Blast fracture dialog and its FileSystem/Inspector plugins |

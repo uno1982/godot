@@ -1,28 +1,21 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<class name="PhysXWaterSurface3D" inherits="Node3D" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+<class name="PhysXWaterSurface3D" inherits="PhysXWaterBody3D" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
 	<brief_description>
 		A real animated water surface: a GPU FFT ocean spectrum layer plus a local ripple layer that bodies can disturb, rendered as a displaced mesh.
 	</brief_description>
 	<description>
-		Two coupled simulation layers, both real-time GPU compute through the shared main [RenderingDevice] when windowed: a local iWave-style ripple layer (a damped 2D wave equation you can disturb via [method submit_sphere]/[method submit_impulse]) and a Tessendorf FFT ocean spectrum layer (large-scale wind-driven chop, tuned by [member wind_speed]/[member wind_direction]/[member wave_amplitude]). Rendering also produces optional light-space caustics with a direct [RenderingDevice] graphics pass; it does not create a second [SubViewport].
-		A child [MeshInstance3D] (a subdivided [PlaneMesh], sized to [member ocean_domain_size], or the resampled [member surface_mesh] footprint) is created automatically and displaced by both layers, summed. Call [method sample_height] to query the same combined surface on the CPU -- e.g. from a buoyancy script (see [code]demo/common/buoyant_body.gd[/code] in the paired demo project) -- and [method submit_sphere] once per physics tick per floating body so it actually disturbs the ripple layer, not just receives a height back.
-		No [RenderingDevice] compute support (e.g. running headless) leaves the surface flat and [method sample_height] returning [member water_level] plus zero -- a graceful no-op, not an error, matching every other GPU solver in this module.
-		Set [member surface_mesh] to give the water any outline -- a round pool, a kidney-bean pond, a lake with an island. Waves reflect off its shoreline, and [method sample_height]/[method is_wet] report no water outside it.
+		Two coupled simulation layers, both real-time GPU compute through the shared main [RenderingDevice] when windowed: a local iWave-style ripple layer (a damped 2D wave equation you can disturb via [method PhysXWaterBody3D.submit_sphere]/[method submit_impulse]) and a Tessendorf FFT ocean spectrum layer (large-scale wind-driven chop, tuned by [member wind_speed]/[member wind_direction]/[member wave_amplitude]). Rendering also produces optional light-space caustics with a direct [RenderingDevice] graphics pass; it does not create a second [SubViewport].
+		A child [MeshInstance3D] (a subdivided [PlaneMesh], sized to [member ocean_domain_size], or the resampled [member surface_mesh] footprint) is created automatically and displaced by both layers, summed. Call [method PhysXWaterBody3D.sample_height] to query the same combined surface on the CPU -- e.g. from a buoyancy script (see [code]demo/common/buoyant_body.gd[/code] in the paired demo project) -- and [method PhysXWaterBody3D.submit_sphere] once per physics tick per floating body so it actually disturbs the ripple layer, not just receives a height back.
+		No [RenderingDevice] compute support (e.g. running headless) leaves the surface flat and [method PhysXWaterBody3D.sample_height] returning [member water_level] plus zero -- a graceful no-op, not an error, matching every other GPU solver in this module.
+		Set [member surface_mesh] to give the water any outline -- a round pool, a kidney-bean pond, a lake with an island. Waves reflect off its shoreline, and [method PhysXWaterBody3D.sample_height]/[method PhysXWaterBody3D.is_wet] report no water outside it.
 		Set [member seabed_from_floor] for water over uneven ground -- a beach, a lake bed. The still-water depth of every ripple cell is then measured from the floor: waves travel at the local shallow-water speed, so they slow and bunch up over shallows, the shoreline falls wherever the ground rises above the water, and the ocean chop fades out over the last [member shallow_fade_depth] meters. Without it, the whole surface uses the constant [member depth].
-		[PhysXWaterWake3D] nodes on moving bodies draw their wakes and foam on the surface (up to four), and [method sample_height] includes them.
+		[PhysXWaterWake3D] nodes on moving bodies draw their wakes and foam on the surface (up to four), and [method PhysXWaterBody3D.sample_height] includes them.
 		Both simulation grids are centered on the node's global position (plus the [member surface_mesh] footprint's center), fixed when the node enters the tree or a property changes. The node's rotation and scale are not applied to the simulation, so keep it unrotated and unscaled.
 		Only runs in an actual running game, never in the editor -- placing or moving the node in the Inspector does not simulate.
 	</description>
 	<tutorials>
 	</tutorials>
 	<methods>
-		<method name="clear_sphere">
-			<return type="void" />
-			<param index="0" name="owner" type="int" />
-			<description>
-				Removes a previously-submitted sphere proxy (see [method submit_sphere]) by its owner id. Call this when a floating body leaves the water or is freed; a proxy left in place otherwise keeps disturbing the ripple layer at its last submitted position.
-			</description>
-		</method>
 		<method name="get_caustics_half_extent" qualifiers="const">
 			<return type="float" />
 			<description>
@@ -71,13 +64,6 @@
 				[code]true[/code] while the ripple layer is resting: [member ripple_rest_threshold] is set, it stayed flat for a few readbacks and nothing has disturbed it since, so its solve is skipped (see [member ripple_rest_threshold]).
 			</description>
 		</method>
-		<method name="is_wet" qualifiers="const">
-			<return type="bool" />
-			<param index="0" name="world_pos" type="Vector3" />
-			<description>
-				Whether there is water at [param world_pos]'s XZ, at the ripple grid's resolution: inside the [member surface_mesh] footprint, and not over dry seabed ([member seabed_from_floor]). With a [member render_extent] past the simulated square, the open water out to the edge of the rendered surface counts too, carrying on the seabed at the square's edge the way the surface is drawn (the sea side stays sea, a beach stays dry). [code]world_pos.y[/code] is ignored.
-			</description>
-		</method>
 		<method name="recenter">
 			<return type="void" />
 			<param index="0" name="world_position" type="Vector3" />
@@ -88,32 +74,15 @@
 		<method name="remeasure_seabed">
 			<return type="void" />
 			<description>
-				Measures the floor again for [member seabed_from_floor], when it changed at runtime: a dug channel, a raised sandbar, a wall that came down. The ripples, foam and swash carry on, and the waves, the shoreline and [method is_wet] follow the new floor. Changing [member seabed_from_floor] or [member seabed_collision_mask] rebuilds the surface instead, which clears them.
+				Measures the floor again for [member seabed_from_floor], when it changed at runtime: a dug channel, a raised sandbar, a wall that came down. The ripples, foam and swash carry on, and the waves, the shoreline and [method PhysXWaterBody3D.is_wet] follow the new floor. Changing [member seabed_from_floor] or [member seabed_collision_mask] rebuilds the surface instead, which clears them.
 				The rays are cast on the next physics tick, one per ripple cell, so this costs that one tick more the larger [member grid_resolution] is; don't call it every tick. Needs [member seabed_from_floor].
-			</description>
-		</method>
-		<method name="sample_height" qualifiers="const">
-			<return type="float" />
-			<param index="0" name="world_pos" type="Vector3" />
-			<description>
-				The combined surface height (ripple + ocean layers, plus [member water_level]) at [param world_pos]'s XZ, bilinearly sampled from the last readback (refreshed every physics tick, a few frames behind the GPU simulation -- fine for buoyancy, not meant for sub-frame precision), plus any [PhysXWaterWake3D] wakes there. [code]world_pos.y[/code] is ignored.
-				Returns [code]-INF[/code] where [method is_wet] is [code]false[/code] (outside the [member surface_mesh] footprint, or over dry seabed), so anything comparing a point's height against it -- a buoyancy script's submersion depth -- reads "not in water" there.
-				Past the simulated square (with a [member render_extent]) it is the FFT ocean, tiled, on still water -- the same surface that is drawn there, so bodies float on the open sea too.
-			</description>
-		</method>
-		<method name="sample_height_excluding_wake" qualifiers="const">
-			<return type="float" />
-			<param index="0" name="world_pos" type="Vector3" />
-			<param index="1" name="wake" type="Object" />
-			<description>
-				The same as [method sample_height], but leaving out one [PhysXWaterWake3D]'s contribution (pass [code]null[/code] to leave out nothing). A boat that does its own buoyancy in a script should pass its own wake: otherwise it reads the dip and bow wave its hull pushes into the water and rides its own wake, sinking at the stern and pitching. Other boats' wakes are still included, so it still rocks on theirs. [PhysXBuoyancy3D] (and so [PhysXBoat3D]) already does this for a [PhysXWaterWake3D] that is another child of the same body.
 			</description>
 		</method>
 		<method name="sample_vertical_speed" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="world_pos" type="Vector3" />
 			<description>
-				How fast the surface above [param world_pos]'s XZ is rising, in meters per second (negative while it falls): the ripple and ocean layers' change between the last two readbacks, so it is as far behind the GPU simulation as [method sample_height]. Wakes are left out. Returns [code]0.0[/code] where [method is_wet] is [code]false[/code], and until two readbacks have landed.
+				How fast the surface above [param world_pos]'s XZ is rising, in meters per second (negative while it falls): the ripple and ocean layers' change between the last two readbacks, so it is as far behind the GPU simulation as [method PhysXWaterBody3D.sample_height]. Wakes are left out. Returns [code]0.0[/code] where [method PhysXWaterBody3D.is_wet] is [code]false[/code], and until two readbacks have landed.
 			</description>
 		</method>
 		<method name="set_sea_state">
@@ -135,16 +104,6 @@
 				A one-shot local disturbance (a splash) at [param world_pos]'s XZ -- consumed by the next simulation step, then cleared automatically. Call it once per event (e.g. on impact), not every tick.
 			</description>
 		</method>
-		<method name="submit_sphere">
-			<return type="void" />
-			<param index="0" name="owner" type="int" />
-			<param index="1" name="world_pos" type="Vector3" />
-			<param index="2" name="radius" type="float" />
-			<param index="3" name="strength" type="float" default="1.0" />
-			<description>
-				A persistent body proxy that pushes the ripple layer's surface down near [param world_pos]'s XZ, proportional to [param radius] and [param strength]. Call once per physics tick while a body is in the water (e.g. from its own [code]_physics_process[/code]), keyed by any id stable for that body's lifetime -- [code]get_instance_id()[/code] works well. Call [method clear_sphere] with the same id when the body leaves.
-			</description>
-		</method>
 	</methods>
 	<members>
 		<member name="caustics_enabled" type="bool" setter="set_caustics_enabled" getter="get_caustics_enabled" default="false">
@@ -157,7 +116,7 @@
 			World-space direction that light travels from the source toward the water. It need not be normalized.
 		</member>
 		<member name="choppiness" type="float" setter="set_choppiness" getter="get_choppiness" default="1.0">
-			Tessendorf horizontal displacement of the ocean layer: pulls the surface toward the wave crests so they sharpen and the troughs flatten, the way real wind waves look. [code]0[/code] is a pure height field; around [code]1[/code] is realistic, and much higher can fold the surface through itself. Fades out over the shallows with the rest of the ocean chop. Where the displacement folds the surface it also injects whitecap foam (see [member foam_threshold]). [method sample_height] accounts for the displacement.
+			Tessendorf horizontal displacement of the ocean layer: pulls the surface toward the wave crests so they sharpen and the troughs flatten, the way real wind waves look. [code]0[/code] is a pure height field; around [code]1[/code] is realistic, and much higher can fold the surface through itself. Fades out over the shallows with the rest of the ocean chop. Where the displacement folds the surface it also injects whitecap foam (see [member foam_threshold]). [method PhysXWaterBody3D.sample_height] accounts for the displacement.
 		</member>
 		<member name="cull_margin" type="float" setter="set_cull_margin" getter="get_cull_margin" default="0.0">
 			Extra room (m) added around the surface before it is culled. The surface's bounds already allow for 4 times [member wave_amplitude], or 2 m if that is larger. Raise this for a material that displaces the surface further, such as a whirlpool or a tsunami wall, if the water disappears at grazing angles. A larger margin draws the water more often when it is off-screen.
@@ -196,7 +155,7 @@
 			Cell count per side of the FFT ocean layer's grid. Rounded up to the nearest power of two if set otherwise -- the Stockham FFT passes require it. Independent of [member grid_resolution]/[member domain_size] (the ripple layer's own grid) by design: they're two different consumers of "water height" with very different resolution/precision needs, kept architecturally separate rather than forced to share one grid.
 		</member>
 		<member name="open_sea_beyond" type="bool" setter="set_open_sea_beyond" getter="get_open_sea_beyond" default="false">
-			With a [member render_extent] past the simulated square: if [code]true[/code], the sea out there is open, deep water (full waves, never dry) instead of the square's edge carried outward. Use it when the square follows the camera or player over a coastline: without it, the far sea takes the edge's seabed -- flat, raised to the ground height, with the shore's wet-sand and foam patterns, and [method sample_height] calling it dry.
+			With a [member render_extent] past the simulated square: if [code]true[/code], the sea out there is open, deep water (full waves, never dry) instead of the square's edge carried outward. Use it when the square follows the camera or player over a coastline: without it, the far sea takes the edge's seabed -- flat, raised to the ground height, with the shore's wet-sand and foam patterns, and [method PhysXWaterBody3D.sample_height] calling it dry.
 		</member>
 		<member name="render_extent" type="float" setter="set_render_extent" getter="get_render_extent" default="0.0">
 			Side length in meters of the rendered surface, centered on the simulation, for open water that runs to the horizon. Past the simulated square the FFT ocean tiles seamlessly (it's periodic), the ripples settle to still water, and the seabed/shoreline values at the square's edge carry on outward; vertex spacing grows with distance, so a few hundred meters costs only a few hundred extra vertices per side. [code]0[/code] (or anything up to [member ocean_domain_size]) renders just the simulated square -- keep it that way for walled water. Ignored with a [member surface_mesh]. Custom materials need to sample the ocean textures with repeat to match (the built-in one does).
@@ -205,13 +164,13 @@
 			Multiplier on the ripple displacement driven by submitted floating-body proxies and impulses. Set lower for small splashes and wakes in a pool; this does not scale the FFT ocean waves.
 		</member>
 		<member name="ripple_rest_threshold" type="float" setter="set_ripple_rest_threshold" getter="get_ripple_rest_threshold" default="0.0">
-			Lets the ripple layer rest. Above [code]0[/code], once the ripple height stayed within this many meters of [member water_level] everywhere for a few steps, with no sphere (strength not zero) or impulse submitted, the ripple solve, its blit and its readback are skipped until the next [method submit_sphere] / [method submit_impulse]. The ocean, foam and swash keep running. [code]0[/code] solves every step.
+			Lets the ripple layer rest. Above [code]0[/code], once the ripple height stayed within this many meters of [member water_level] everywhere for a few steps, with no sphere (strength not zero) or impulse submitted, the ripple solve, its blit and its readback are skipped until the next [method PhysXWaterBody3D.submit_sphere] / [method submit_impulse]. The ocean, foam and swash keep running. [code]0[/code] solves every step.
 		</member>
 		<member name="seabed_collision_mask" type="int" setter="set_seabed_collision_mask" getter="get_seabed_collision_mask" default="1">
 			Physics layers [member seabed_from_floor]'s rays hit. Only static bodies count; a rigid or character body in the way is skipped.
 		</member>
 		<member name="seabed_from_floor" type="bool" setter="set_seabed_from_floor" getter="get_seabed_from_floor" default="false">
-			When on, the still-water depth of each ripple cell is measured on the first physics tick by a ray straight down onto the static bodies in [member seabed_collision_mask], starting 100 m above the water. Waves then travel at the local shallow-water speed, cells where the floor is above the water are dry shore ([method sample_height] returns [code]-INF[/code] and [method is_wet] [code]false[/code] there), and the ocean chop fades out over the shallows (see [member shallow_fade_depth]). Where no floor is found the constant [member depth] applies. Combines with [member surface_mesh]: cells outside its footprint stay dry. The floor is measured once; moving it afterwards needs a property change to re-measure.
+			When on, the still-water depth of each ripple cell is measured on the first physics tick by a ray straight down onto the static bodies in [member seabed_collision_mask], starting 100 m above the water. Waves then travel at the local shallow-water speed, cells where the floor is above the water are dry shore ([method PhysXWaterBody3D.sample_height] returns [code]-INF[/code] and [method PhysXWaterBody3D.is_wet] [code]false[/code] there), and the ocean chop fades out over the shallows (see [member shallow_fade_depth]). Where no floor is found the constant [member depth] applies. Combines with [member surface_mesh]: cells outside its footprint stay dry. The floor is measured once; moving it afterwards needs a property change to re-measure.
 		</member>
 		<member name="shallow_fade_depth" type="float" setter="set_shallow_fade_depth" getter="get_shallow_fade_depth" default="1.0">
 			Water shallower than this many meters fades the ocean chop out, down to none at the waterline, so the surface meets a beach calmly instead of the chop cutting through the sand. Only has an effect where the depth varies ([member seabed_from_floor] or [member surface_mesh]).
@@ -227,7 +186,7 @@
 		</member>
 		<member name="surface_mesh" type="Mesh" setter="set_surface_mesh" getter="get_surface_mesh">
 			Optional water outline: any flat [Mesh] (node-local) whose up-facing triangles' X/Z footprint is the water -- e.g. a disc baked from a [CSGCylinder3D], or a shape modeled elsewhere. Its own vertices are not displaced directly; the footprint is resampled into an even grid clipped to the outline, so a coarse or fan-triangulated mesh still gets vertices to animate everywhere.
-			When set, the ripple grid is fitted to the footprint's bounds ([member domain_size] is ignored) at [member grid_resolution], cells outside it are dry land the waves reflect off, caustics are cut to the water area, and [method sample_height] returns [code]-INF[/code] over dry cells. The FFT ocean layer still covers [member ocean_domain_size] around the same center -- size it to cover the footprint. Unset, the water is the square [member domain_size] / [member ocean_domain_size] plane.
+			When set, the ripple grid is fitted to the footprint's bounds ([member domain_size] is ignored) at [member grid_resolution], cells outside it are dry land the waves reflect off, caustics are cut to the water area, and [method PhysXWaterBody3D.sample_height] returns [code]-INF[/code] over dry cells. The FFT ocean layer still covers [member ocean_domain_size] around the same center -- size it to cover the footprint. Unset, the water is the square [member domain_size] / [member ocean_domain_size] plane.
 		</member>
 		<member name="swash_drain_speed" type="float" setter="set_swash_drain_speed" getter="get_swash_drain_speed" default="0.12">
 			How fast (m/s, vertical) the swash slides back down the sand after a wave has run up. On a 1:14 beach the default 0.12 is a backwash of about 1.7 m/s along the sand.

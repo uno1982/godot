@@ -30,9 +30,8 @@
 
 #pragma once
 
+#include "physx_water_body_3d.h"
 #include "water_solver.h"
-
-#include "scene/3d/node_3d.h"
 
 class Mesh;
 class MeshInstance3D;
@@ -66,8 +65,8 @@ class Texture2D;
 // separate from the zero-copy texture path above per the project plan's own
 // note: two consumers, two different freshness/precision needs, one
 // underlying simulation.
-class PhysXWaterSurface3D : public Node3D {
-	GDCLASS(PhysXWaterSurface3D, Node3D);
+class PhysXWaterSurface3D : public PhysXWaterBody3D {
+	GDCLASS(PhysXWaterSurface3D, PhysXWaterBody3D);
 
 protected:
 	static void _bind_methods();
@@ -236,28 +235,27 @@ public:
 	// texture refresh (see _refresh_textures()'s throttle), summed across
 	// both layers (ripple + ocean), matching what the rendered mesh shows.
 	// Returns -INF over dry cells when a surface_mesh is set.
-	float sample_height(Vector3 p_world_pos) const;
+	float sample_height(Vector3 p_world_pos) const override;
 	// The same, leaving out one wake (a boat's buoyancy reading the water
 	// under it shouldn't sink into its own wake's dip).
-	float sample_height_excluding_wake(Vector3 p_world_pos, ObjectID p_wake) const;
-	// Script-side: the wake as a node (null leaves nothing out).
-	float _sample_height_excluding_wake_bind(Vector3 p_world_pos, Object *p_wake) const;
+	float sample_height_excluding_wake(Vector3 p_world_pos, ObjectID p_wake) const override;
 	// How fast the ripple + ocean surface rises (m/s, negative falling) above a point, from the last two readbacks.
 	// Wakes are left out. 0 over dry cells and until two readbacks have landed.
 	float sample_vertical_speed(Vector3 p_world_pos) const;
 	// Moving wake grids (PhysXWaterWake3D): up to MAX_WAKES are drawn and
 	// sampled. register_wake() returns a slot (-1 when full).
 	static constexpr int MAX_WAKES = 4;
-	int register_wake(ObjectID p_wake);
-	void unregister_wake(int p_slot);
+	bool draws_wakes() const override { return true; }
+	int register_wake(ObjectID p_wake) override;
+	void unregister_wake(int p_slot) override;
 	// The wake's height texture and its rect (xy world xz corner, z side, w
 	// shore-grid fade 0..1).
-	void set_wake_slot(int p_slot, const Ref<Texture2D> &p_height, const Vector4 &p_rect);
+	void set_wake_slot(int p_slot, const Ref<Texture2D> &p_height, const Vector4 &p_rect) override;
 	// False outside the surface_mesh footprint (always true without one).
-	bool is_wet(Vector3 p_world_pos) const;
+	bool is_wet(Vector3 p_world_pos) const override;
 
-	void submit_sphere(int p_owner, Vector3 p_world_pos, float p_radius, float p_strength = 1.0f);
-	void clear_sphere(int p_owner);
+	void submit_sphere(int p_owner, Vector3 p_world_pos, float p_radius, float p_strength = 1.0f) override;
+	void clear_sphere(int p_owner) override;
 	void submit_impulse(Vector3 p_world_pos, float p_radius, float p_strength);
 
 private:

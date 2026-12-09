@@ -37,7 +37,7 @@
 #include "scene/resources/mesh.h"
 #include "scene/resources/texture_rd.h"
 
-class PhysXWaterSurface3D;
+class PhysXWaterBody3D;
 class RigidBody3D;
 class Texture2DRD;
 
@@ -97,7 +97,7 @@ protected:
 
 public:
 	RigidBody3D *get_body() const;
-	PhysXWaterSurface3D *get_water_surface() const;
+	PhysXWaterBody3D *get_water_surface() const;
 
 	void set_water_surface_path(const NodePath &p_path);
 	NodePath get_water_surface_path() const { return water_surface_path; }

@@ -33,6 +33,8 @@
 #include "../nodes/physx_cloth_3d.h"
 #include "../nodes/physx_particle_fluid_3d.h"
 #include "../vehicle/physx_vehicle_wheel_3d.h"
+#include "../water/physx_flowing_water_3d.h"
+#include "../water/physx_water_source_3d.h"
 #include "physx_shader_optimizer_dialog.h"
 #include "pxtgi_emission_dialog.h"
 #ifdef GODOT_PHYSX_BLAST
@@ -43,11 +45,15 @@
 #include "physx_blast_icons.h"
 #endif
 
+#include "core/io/resource_loader.h"
+#include "core/io/resource_saver.h"
 #include "core/object/callable_mp.h"
 #include "editor/editor_undo_redo_manager.h"
 #include "editor/scene/3d/node_3d_editor_plugin.h"
 #include "editor/settings/editor_settings.h"
 #include "scene/3d/physics/area_3d.h"
+#include "scene/gui/box_container.h"
+#include "scene/gui/button.h"
 #ifdef GODOT_PHYSX_BLAST
 #include "editor/editor_node.h"
 #include "editor/editor_string_names.h"
@@ -386,6 +392,191 @@ void PhysXVehicleWheel3DGizmoPlugin::redraw(EditorNode3DGizmo *p_gizmo) {
 	p_gizmo->add_lines(fwd_arrow, get_material("rest_estimate", p_gizmo));
 }
 
+bool EditorInspectorPluginPhysXFlowingWater::can_handle(Object *p_object) {
+	return Object::cast_to<PhysXFlowingWater3D>(p_object) != nullptr;
+}
+
+void EditorInspectorPluginPhysXFlowingWater::parse_begin(Object *p_object) {
+	PhysXFlowingWater3D *water = Object::cast_to<PhysXFlowingWater3D>(p_object);
+	const ObjectID id = water->get_instance_id();
+	HBoxContainer *row = memnew(HBoxContainer);
+
+	Button *simulate = memnew(Button);
+	simulate->set_text(TTR("Simulate"));
+	simulate->set_toggle_mode(true);
+	simulate->set_pressed_no_signal(water->is_editor_simulating());
+	simulate->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+	simulate->set_tooltip_text(TTR("Run the water here in the editor, as it runs in the game: sources, drains and the terrain. Off goes back to how it starts."));
+	simulate->connect(SceneStringName(toggled), callable_mp(this, &EditorInspectorPluginPhysXFlowingWater::_simulate_toggled).bind(id));
+	row->add_child(simulate);
+
+	Button *bake = memnew(Button);
+	bake->set_text(TTR("Bake"));
+	bake->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+	bake->set_tooltip_text(TTR("Save the water as it is now (while simulating) for the game to start from: rivers already running, lakes at their level. Saved next to the scene."));
+	bake->connect(SceneStringName(pressed), callable_mp(this, &EditorInspectorPluginPhysXFlowingWater::_bake).bind(id));
+	row->add_child(bake);
+
+	Button *clear = memnew(Button);
+	clear->set_text(TTR("Clear Bake"));
+	clear->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+	clear->set_tooltip_text(TTR("Start from water_level again instead of the baked water."));
+	clear->set_disabled(water->get_baked_state().is_null());
+	clear->connect(SceneStringName(pressed), callable_mp(this, &EditorInspectorPluginPhysXFlowingWater::_clear).bind(id));
+	row->add_child(clear);
+
+	add_custom_control(row);
+}
+
+void EditorInspectorPluginPhysXFlowingWater::_simulate_toggled(bool p_on, ObjectID p_water) {
+	PhysXFlowingWater3D *water = Object::cast_to<PhysXFlowingWater3D>(ObjectDB::get_instance(p_water));
+	if (water != nullptr) {
+		water->set_editor_simulating(p_on);
+	}
+}
+
+void EditorInspectorPluginPhysXFlowingWater::_bake(ObjectID p_water) {
+	PhysXFlowingWater3D *water = Object::cast_to<PhysXFlowingWater3D>(ObjectDB::get_instance(p_water));
+	if (water == nullptr) {
+		return;
+	}
+	const Ref<Image> state = water->is_editor_simulating() ? water->capture_state() : Ref<Image>();
+	if (state.is_null()) {
+		EditorNode::get_singleton()->show_warning(TTR("Simulate the water first, and bake once it has settled."));
+		return;
+	}
+	const Node *scene = EditorNode::get_singleton()->get_edited_scene();
+	const String scene_path = scene != nullptr ? scene->get_scene_file_path() : String();
+	if (scene_path.is_empty()) {
+		EditorNode::get_singleton()->show_warning(TTR("Save the scene first: the baked water is saved next to it."));
+		return;
+	}
+	const String path = scene_path.get_basename() + "_" + String(water->get_name()).to_snake_case() + "_water.res";
+	const Error err = ResourceSaver::save(state, path);
+	if (err != OK) {
+		EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't save the baked water to %s."), path));
+		return;
+	}
+	const Ref<Image> saved = ResourceLoader::load(path, "Image", ResourceFormatLoader::CACHE_MODE_REPLACE);
+	EditorUndoRedoManager *undo_redo = EditorUndoRedoManager::get_singleton();
+	undo_redo->create_action(TTR("Bake Flowing Water"));
+	undo_redo->add_do_method(water, "set_baked_state", saved);
+	undo_redo->add_undo_method(water, "set_baked_state", water->get_baked_state());
+	undo_redo->commit_action();
+}
+
+void EditorInspectorPluginPhysXFlowingWater::_clear(ObjectID p_water) {
+	PhysXFlowingWater3D *water = Object::cast_to<PhysXFlowingWater3D>(ObjectDB::get_instance(p_water));
+	if (water == nullptr || water->get_baked_state().is_null()) {
+		return;
+	}
+	EditorUndoRedoManager *undo_redo = EditorUndoRedoManager::get_singleton();
+	undo_redo->create_action(TTR("Clear Baked Flowing Water"));
+	undo_redo->add_do_method(water, "set_baked_state", Ref<Image>());
+	undo_redo->add_undo_method(water, "set_baked_state", water->get_baked_state());
+	undo_redo->commit_action();
+}
+
+PhysXWaterSource3DGizmoPlugin::PhysXWaterSource3DGizmoPlugin() {
+	create_material("source", Color(0.3, 0.7, 1.0));
+	create_material("drain", Color(1.0, 0.6, 0.2));
+}
+
+bool PhysXWaterSource3DGizmoPlugin::has_gizmo(Node3D *p_spatial) {
+	return Object::cast_to<PhysXWaterSource3D>(p_spatial) != nullptr;
+}
+
+String PhysXWaterSource3DGizmoPlugin::get_gizmo_name() const {
+	return "PhysXWaterSource3D";
+}
+
+int PhysXWaterSource3DGizmoPlugin::get_priority() const {
+	return -1;
+}
+
+bool PhysXWaterSource3DGizmoPlugin::is_selectable_when_hidden() const {
+	return true;
+}
+
+void PhysXWaterSource3DGizmoPlugin::redraw(EditorNode3DGizmo *p_gizmo) {
+	PhysXWaterSource3D *source = Object::cast_to<PhysXWaterSource3D>(p_gizmo->get_node_3d());
+	p_gizmo->clear();
+	const bool drain = source->get_rate() < 0.0f;
+	const float r = source->get_radius();
+	// The water works on a level disc whatever the node's rotation or scale: draw it in world axes.
+	const Basis to_local = source->get_global_basis().inverse();
+	Vector<Vector3> lines;
+	auto line = [&](const Vector3 &p_a, const Vector3 &p_b) {
+		lines.push_back(to_local.xform(p_a));
+		lines.push_back(to_local.xform(p_b));
+	};
+	const int segs = 32;
+	for (int i = 0; i < segs; i++) {
+		const float a0 = Math::TAU * i / segs;
+		const float a1 = Math::TAU * (i + 1) / segs;
+		line(Vector3(Math::cos(a0), 0.0f, Math::sin(a0)) * r, Vector3(Math::cos(a1), 0.0f, Math::sin(a1)) * r);
+	}
+	// Coming down into the disc (a source) or leaving it downward (a drain).
+	const float len = MAX(r, 0.5f);
+	const Vector3 top = drain ? Vector3() : Vector3(0.0f, len, 0.0f);
+	const Vector3 tip = drain ? Vector3(0.0f, -len, 0.0f) : Vector3();
+	line(top, tip);
+	const float head = len * 0.25f;
+	line(tip, tip + Vector3(head * 0.5f, head, 0.0f));
+	line(tip, tip + Vector3(-head * 0.5f, head, 0.0f));
+	line(tip, tip + Vector3(0.0f, head, head * 0.5f));
+	line(tip, tip + Vector3(0.0f, head, -head * 0.5f));
+	const Ref<Material> material = get_material(drain ? "drain" : "source", p_gizmo);
+	p_gizmo->add_lines(lines, material);
+	p_gizmo->add_collision_segments(lines);
+}
+
+PhysXFlowingWater3DGizmoPlugin::PhysXFlowingWater3DGizmoPlugin() {
+	create_material("grid", Color(0.3, 0.7, 1.0));
+	create_material("level", Color(0.3, 0.7, 1.0, 0.4));
+}
+
+bool PhysXFlowingWater3DGizmoPlugin::has_gizmo(Node3D *p_spatial) {
+	return Object::cast_to<PhysXFlowingWater3D>(p_spatial) != nullptr;
+}
+
+String PhysXFlowingWater3DGizmoPlugin::get_gizmo_name() const {
+	return "PhysXFlowingWater3D";
+}
+
+int PhysXFlowingWater3DGizmoPlugin::get_priority() const {
+	return -1;
+}
+
+bool PhysXFlowingWater3DGizmoPlugin::is_selectable_when_hidden() const {
+	return true;
+}
+
+void PhysXFlowingWater3DGizmoPlugin::redraw(EditorNode3DGizmo *p_gizmo) {
+	PhysXFlowingWater3D *water = Object::cast_to<PhysXFlowingWater3D>(p_gizmo->get_node_3d());
+	p_gizmo->clear();
+	const real_t half = water->get_grid_resolution() * water->get_cell_size() * 0.5;
+	const Basis to_local = water->get_global_basis().inverse();
+	auto square = [&](real_t p_y) {
+		Vector<Vector3> lines;
+		const Vector3 c[4] = { Vector3(-half, p_y, -half), Vector3(half, p_y, -half), Vector3(half, p_y, half), Vector3(-half, p_y, half) };
+		for (int i = 0; i < 4; i++) {
+			lines.push_back(to_local.xform(c[i]));
+			lines.push_back(to_local.xform(c[(i + 1) % 4]));
+		}
+		return lines;
+	};
+	const Vector<Vector3> grid = square(0.0);
+	p_gizmo->add_lines(grid, get_material("grid", p_gizmo));
+	p_gizmo->add_collision_segments(grid);
+	if (water->get_fill_on_start() && water->get_baked_state().is_null()) {
+		const real_t level = water->get_water_level() - water->get_global_position().y;
+		if (!Math::is_zero_approx(level)) {
+			p_gizmo->add_lines(square(level), get_material("level", p_gizmo));
+		}
+	}
+}
+
 #ifdef GODOT_PHYSX_BLAST
 bool PhysXDestructible3DGizmoPlugin::has_gizmo(Node3D *p_spatial) {
 	return Object::cast_to<PhysXDestructible3D>(p_spatial) != nullptr;
@@ -441,6 +632,10 @@ PhysXEditorPlugin::PhysXEditorPlugin() {
 	pxtgi_inspector->set_dialog(emission_dialog);
 	add_inspector_plugin(pxtgi_inspector);
 
+	Ref<EditorInspectorPluginPhysXFlowingWater> flowing_water_inspector;
+	flowing_water_inspector.instantiate();
+	add_inspector_plugin(flowing_water_inspector);
+
 	PhysXShaderOptimizerDialog *shader_dialog = memnew(PhysXShaderOptimizerDialog);
 	EditorNode::get_singleton()->get_gui_base()->add_child(shader_dialog);
 	add_tool_menu_item("Optimize Shaders...", callable_mp(shader_dialog, &PhysXShaderOptimizerDialog::popup_for_project));
@@ -456,6 +651,13 @@ PhysXEditorPlugin::PhysXEditorPlugin() {
 	Ref<PhysXVehicleWheel3DGizmoPlugin> vehicle_wheel_gizmo;
 	vehicle_wheel_gizmo.instantiate();
 	Node3DEditor::get_singleton()->add_gizmo_plugin(vehicle_wheel_gizmo);
+
+	Ref<PhysXWaterSource3DGizmoPlugin> water_source_gizmo;
+	water_source_gizmo.instantiate();
+	Node3DEditor::get_singleton()->add_gizmo_plugin(water_source_gizmo);
+	Ref<PhysXFlowingWater3DGizmoPlugin> flowing_water_gizmo;
+	flowing_water_gizmo.instantiate();
+	Node3DEditor::get_singleton()->add_gizmo_plugin(flowing_water_gizmo);
 
 #ifdef GODOT_PHYSX_BLAST
 	Ref<PhysXDestructible3DGizmoPlugin> destructible_gizmo;

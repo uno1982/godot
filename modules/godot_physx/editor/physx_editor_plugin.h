@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "editor/inspector/editor_inspector.h"
 #include "editor/plugins/editor_plugin.h"
 #include "editor/scene/3d/gizmos/gizmo_3d_helper.h"
 #include "editor/scene/3d/node_3d_editor_gizmos.h"
@@ -100,6 +101,50 @@ public:
 	void redraw(EditorNode3DGizmo *p_gizmo) override;
 
 	PhysXVehicleWheel3DGizmoPlugin();
+};
+
+// Simulate / Bake / Clear on a PhysXFlowingWater3D's inspector: run the water in the editor until it settles, then
+// save it (next to the scene, as LightmapGI saves its data) for the game to start from.
+class EditorInspectorPluginPhysXFlowingWater : public EditorInspectorPlugin {
+	GDCLASS(EditorInspectorPluginPhysXFlowingWater, EditorInspectorPlugin);
+
+	void _simulate_toggled(bool p_on, ObjectID p_water);
+	void _bake(ObjectID p_water);
+	void _clear(ObjectID p_water);
+
+public:
+	virtual bool can_handle(Object *p_object) override;
+	virtual void parse_begin(Object *p_object) override;
+};
+
+// Viewport gizmo for PhysXWaterSource3D: the level disc the water comes in over (blue, an arrow coming down into it)
+// or goes out through (orange, an arrow leaving it downward, for a drain).
+class PhysXWaterSource3DGizmoPlugin : public EditorNode3DGizmoPlugin {
+	GDCLASS(PhysXWaterSource3DGizmoPlugin, EditorNode3DGizmoPlugin);
+
+public:
+	bool has_gizmo(Node3D *p_spatial) override;
+	String get_gizmo_name() const override;
+	int get_priority() const override;
+	bool is_selectable_when_hidden() const override;
+	void redraw(EditorNode3DGizmo *p_gizmo) override;
+
+	PhysXWaterSource3DGizmoPlugin();
+};
+
+// Viewport gizmo for PhysXFlowingWater3D: the grid's square at the node (in world axes: the grid doesn't turn with the
+// node), and the level water fills to on start (fill_on_start).
+class PhysXFlowingWater3DGizmoPlugin : public EditorNode3DGizmoPlugin {
+	GDCLASS(PhysXFlowingWater3DGizmoPlugin, EditorNode3DGizmoPlugin);
+
+public:
+	bool has_gizmo(Node3D *p_spatial) override;
+	String get_gizmo_name() const override;
+	int get_priority() const override;
+	bool is_selectable_when_hidden() const override;
+	void redraw(EditorNode3DGizmo *p_gizmo) override;
+
+	PhysXFlowingWater3DGizmoPlugin();
 };
 
 #ifdef GODOT_PHYSX_BLAST

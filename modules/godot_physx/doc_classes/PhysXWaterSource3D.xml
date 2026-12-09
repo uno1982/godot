@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="PhysXWaterSource3D" inherits="Node3D" api_type="core" experimental="Part of PhysXFlowingWater3D, which may still change." xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A spring, pipe or drain for a [PhysXFlowingWater3D], placed in the scene.
+	</brief_description>
+	<description>
+		Water comes in ([member rate] above zero) or goes out ([member rate] below zero) over a level disc of [member radius] meters around the node, every physics step, wherever the node is at the time: move it, animate it, or change its rate from a script, and the water follows. The head of a river, a spring filling a pond, a pipe, or a drain where a river leaves the area. The editor draws the disc: blue with an arrow coming down into it for a source, orange with an arrow leaving it for a drain.
+		It feeds the [PhysXFlowingWater3D] at [member water]; without one, the nearest one above it in the scene tree, else the one whose grid it's over. It has no effect outside that water's grid.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="find_water" qualifiers="const">
+			<return type="PhysXFlowingWater3D" />
+			<description>
+				The water this source feeds (see [member water]), or [code]null[/code] if there's none.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="enabled" type="bool" setter="set_enabled" getter="is_enabled" default="true">
+			When [code]false[/code], no water comes in or goes out.
+		</member>
+		<member name="radius" type="float" setter="set_radius" getter="get_radius" default="1.0">
+			The disc's radius, in meters. At least half a cell of the water's grid is covered.
+		</member>
+		<member name="rate" type="float" setter="set_rate" getter="get_rate" default="1.0">
+			How much water comes in, in cubic meters per second; negative drains (a drain takes what's there, down to dry ground). A small stream runs about 1, the demo's river 6.
+		</member>
+		<member name="water" type="NodePath" setter="set_water" getter="get_water" default="NodePath(&quot;&quot;)">
+			The [PhysXFlowingWater3D] to feed. Empty: the nearest one above this node in the scene tree, else the one whose grid this node is over.
+		</member>
+	</members>
+</class>

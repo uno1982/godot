@@ -36,7 +36,7 @@
 class GPUParticles3D;
 class GPUParticlesCollisionBox3D;
 class ParticleProcessMaterial;
-class PhysXWaterSurface3D;
+class PhysXWaterBody3D;
 class RigidBody3D;
 
 // Spray thrown up by a hull moving through a PhysXWaterSurface3D, drawn by
@@ -139,7 +139,7 @@ private:
 	void _clear();
 	void _physics_step(double p_delta);
 	void _add_emitters(const TypedArray<NodePath> &p_paths, Role p_role);
-	void _update_collider(const PhysXWaterSurface3D *p_water, const Vector3 &p_center, const Basis &p_level, double p_delta);
+	void _update_collider(const PhysXWaterBody3D *p_water, const Vector3 &p_center, const Basis &p_level, double p_delta);
 	void _deposit_foam(const Emitter &p_emitter, const GPUParticles3D *p_particles, const Vector3 &p_body_velocity, float p_ratio, float p_velocity_scale, double p_delta);
 	RandomPCG rng;
 
@@ -149,7 +149,7 @@ protected:
 
 public:
 	RigidBody3D *get_body() const;
-	PhysXWaterSurface3D *get_water_surface() const;
+	PhysXWaterBody3D *get_water_surface() const;
 
 	void set_water_surface_path(const NodePath &p_path);
 	NodePath get_water_surface_path() const { return water_surface_path; }

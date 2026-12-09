@@ -32,7 +32,7 @@
 
 #include "physx_boat_3d.h"
 #include "physx_buoyancy_3d.h"
-#include "physx_water_surface_3d.h"
+#include "physx_water_body_3d.h"
 #include "physx_water_wake_3d.h"
 
 #include "core/config/engine.h"
@@ -85,7 +85,7 @@ void PhysXWaterSpray3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_spray_foam_offset"), &PhysXWaterSpray3D::get_spray_foam_offset);
 
 	const String emitter_list_hint = vformat("%d/%d:%s", Variant::NODE_PATH, PROPERTY_HINT_NODE_PATH_VALID_TYPES, "GPUParticles3D");
-	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "water_surface_path", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "PhysXWaterSurface3D"), "set_water_surface_path", "get_water_surface_path");
+	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "water_surface_path", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "PhysXWaterBody3D"), "set_water_surface_path", "get_water_surface_path");
 	ADD_GROUP("Emitters", "");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "bow_emitters", PROPERTY_HINT_TYPE_STRING, emitter_list_hint), "set_bow_emitters", "get_bow_emitters");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "stern_emitters", PROPERTY_HINT_TYPE_STRING, emitter_list_hint), "set_stern_emitters", "get_stern_emitters");
@@ -118,8 +118,8 @@ RigidBody3D *PhysXWaterSpray3D::get_body() const {
 	return Object::cast_to<RigidBody3D>(get_parent());
 }
 
-PhysXWaterSurface3D *PhysXWaterSpray3D::get_water_surface() const {
-	return ObjectDB::get_instance<PhysXWaterSurface3D>(water_id);
+PhysXWaterBody3D *PhysXWaterSpray3D::get_water_surface() const {
+	return ObjectDB::get_instance<PhysXWaterBody3D>(water_id);
 }
 
 void PhysXWaterSpray3D::_clear() {
@@ -204,12 +204,12 @@ void PhysXWaterSpray3D::_build() {
 		return;
 	}
 	// The water: our own path, else the sibling buoyancy's.
-	PhysXWaterSurface3D *water = Object::cast_to<PhysXWaterSurface3D>(get_node_or_null(water_surface_path));
+	PhysXWaterBody3D *water = Object::cast_to<PhysXWaterBody3D>(get_node_or_null(water_surface_path));
 	for (int i = 0; i < body->get_child_count(); i++) {
 		Node *sibling = body->get_child(i);
 		PhysXBuoyancy3D *buoyancy = Object::cast_to<PhysXBuoyancy3D>(sibling);
 		if (water == nullptr && buoyancy != nullptr) {
-			water = Object::cast_to<PhysXWaterSurface3D>(buoyancy->get_node_or_null(buoyancy->get_water_surface_path()));
+			water = buoyancy->get_water_surface();
 		}
 		if (Object::cast_to<PhysXWaterWake3D>(sibling) != nullptr) {
 			wake_id = sibling->get_instance_id();
@@ -224,7 +224,7 @@ void PhysXWaterSpray3D::_build() {
 	_add_emitters(slam_emitters, ROLE_SLAM);
 }
 
-void PhysXWaterSpray3D::_update_collider(const PhysXWaterSurface3D *p_water, const Vector3 &p_center, const Basis &p_level, double p_delta) {
+void PhysXWaterSpray3D::_update_collider(const PhysXWaterBody3D *p_water, const Vector3 &p_center, const Basis &p_level, double p_delta) {
 	have_plane = false;
 	if (collider == nullptr || !water_collision) {
 		return;
@@ -331,7 +331,7 @@ void PhysXWaterSpray3D::_deposit_foam(const Emitter &p_emitter, const GPUParticl
 
 void PhysXWaterSpray3D::_physics_step(double p_delta) {
 	RigidBody3D *body = get_body();
-	PhysXWaterSurface3D *water = get_water_surface();
+	PhysXWaterBody3D *water = get_water_surface();
 	if (body == nullptr || water == nullptr || emitters.is_empty() || p_delta <= 0.0) {
 		return;
 	}

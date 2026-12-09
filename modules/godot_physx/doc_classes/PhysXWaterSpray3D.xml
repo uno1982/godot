@@ -75,7 +75,7 @@
 			If [code]true[/code], a [GPUParticlesCollisionBox3D] follows the hull with its top on the water, for emitters whose process material collides to land on.
 		</member>
 		<member name="water_surface_path" type="NodePath" setter="set_water_surface_path" getter="get_water_surface_path" default="NodePath(&quot;&quot;)">
-			The [PhysXWaterSurface3D] the spray comes off. Empty uses the sibling [PhysXBuoyancy3D]'s.
+			The water the spray comes off (any [PhysXWaterBody3D]). Empty uses the sibling [PhysXBuoyancy3D]'s.
 		</member>
 	</members>
 	<signals>

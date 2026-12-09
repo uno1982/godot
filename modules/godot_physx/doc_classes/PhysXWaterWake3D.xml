@@ -1,15 +1,16 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <class name="PhysXWaterWake3D" inherits="Node3D" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
 	<brief_description>
-		The wake and foam a [RigidBody3D] leaves on a [PhysXWaterSurface3D] as it moves.
+		The wake and foam a [RigidBody3D] leaves on a [PhysXWaterBody3D] as it moves.
 	</brief_description>
 	<description>
 		Add as a child of a [RigidBody3D] -- a boat, usually alongside a [PhysXBuoyancy3D] and a [PhysXBoat3D]. It runs a small ripple simulation on the GPU, centered a little behind the body, that the hull pushes down as it moves: a row of dips along its keel, deeper with speed. The grid is fixed to the water, not the body: as it slides along with the body, the waves and foam stay where they were made and fade out behind, and waves reaching the grid's edge are absorbed rather than reflected back. A boat at speed draws a Kelvin wake.
-		The wake is drawn by the water surface's material and included in [method PhysXWaterSurface3D.sample_height], so other floating bodies ride it -- everywhere there is water, past the surface's simulated square and over its shore ripple grid alike. The body's own [PhysXBuoyancy3D] doesn't float on its own wake. A surface draws up to four wakes.
+		The wake is drawn by the water surface's material and included in [method PhysXWaterBody3D.sample_height], so other floating bodies ride it -- everywhere there is water, past the surface's simulated square and over its shore ripple grid alike. The body's own [PhysXBuoyancy3D] doesn't float on its own wake. A surface draws up to four wakes.
 		It also carries foam, in two layers:
 		- [b]Hull foam[/b]: churned into a band just outside the hull along its sides, heaviest at the bow ([member bow_foam]), then pushed out sideways from the hull's line ([member foam_spread]) so it peels off into the two bands of a boat's wake. Steep wake waves break into it too ([member foam_slope]). Foam added with [method add_foam] drifts out with it.
 		- [b]Propeller foam[/b]: churned in behind a sibling [PhysXBoat3D]'s propeller with its thrust, or at [member propeller_position] with [member propeller_thrust] ([member propeller_foam]); it stays where it was made, a band down the middle.
 		Both fade over [member foam_persistence]. The grid has to cover the wake to keep it: a body turning tight circles needs a [member size] that holds the circle for its wake to close into a ring, and a [member foam_persistence] of about one lap.
+		On a [PhysXFlowingWater3D] the wake has no grid of its own: the hull's dips and foam go into the water's body ripples, so the wake drifts with the current, stops at the banks and shows in the caustics. The hull, [member wake_depth], [member rest_depth], [member reference_speed] and the hull and propeller foam amounts apply there; [member size], [member cells], [member wave_speed], [member damping], [member border_damping], [member foam_slope] and [member foam_persistence] don't (see [member PhysXFlowingWater3D.body_ripple_window], [member PhysXFlowingWater3D.body_ripple_damping], [member PhysXFlowingWater3D.foam_lifetime]), and nothing floats on the wake. It needs [member PhysXFlowingWater3D.body_ripples].
 		Water with an interactive shore ripple grid can carry a body's ripples there instead (see [member PhysXBuoyancy3D.disturb_water]); [member shore_grid_fade] fades the wake out over that grid.
 	</description>
 	<tutorials>
@@ -41,7 +42,7 @@
 			<return type="float" />
 			<param index="0" name="world_pos" type="Vector3" />
 			<description>
-				The wake's height (m) at [param world_pos]'s XZ, from the last readback (a few frames behind the simulation); [code]0[/code] outside the grid. The water surface adds it into its own [method PhysXWaterSurface3D.sample_height].
+				The wake's height (m) at [param world_pos]'s XZ, from the last readback (a few frames behind the simulation); [code]0[/code] outside the grid. The water surface adds it into its own [method PhysXWaterBody3D.sample_height].
 			</description>
 		</method>
 	</methods>
@@ -110,7 +111,7 @@
 			How far (m) the hull pushes the water down at the bow at [member reference_speed]; shallower toward the stern.
 		</member>
 		<member name="water_surface_path" type="NodePath" setter="set_water_surface_path" getter="get_water_surface_path" default="NodePath(&quot;&quot;)">
-			The [PhysXWaterSurface3D] to draw on. Empty uses the sibling [PhysXBuoyancy3D]'s.
+			The water to draw on (any [PhysXWaterBody3D]; only a [PhysXWaterSurface3D] draws a wake). Empty uses the sibling [PhysXBuoyancy3D]'s.
 		</member>
 		<member name="wave_speed" type="float" setter="set_wave_speed" getter="get_wave_speed" default="2.2">
 			How fast (m/s) the wake's waves travel. With the body's speed it sets the wake's angle: slower waves give a narrower V.

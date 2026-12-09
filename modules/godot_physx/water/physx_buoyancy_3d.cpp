@@ -30,7 +30,7 @@
 
 #include "physx_buoyancy_3d.h"
 
-#include "physx_water_surface_3d.h"
+#include "physx_water_body_3d.h"
 #include "physx_water_wake_3d.h"
 
 #include "core/config/engine.h"
@@ -68,7 +68,7 @@ void PhysXBuoyancy3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_effective_sample_points"), &PhysXBuoyancy3D::get_effective_sample_points);
 	ClassDB::bind_method(D_METHOD("get_water_height", "world_pos"), &PhysXBuoyancy3D::get_water_height);
 
-	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "water_surface_path", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "PhysXWaterSurface3D"), "set_water_surface_path", "get_water_surface_path");
+	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "water_surface_path", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "PhysXWaterBody3D"), "set_water_surface_path", "get_water_surface_path");
 	ADD_GROUP("Hull", "");
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_VECTOR3_ARRAY, "sample_points"), "set_sample_points", "get_sample_points");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "hull_area", PROPERTY_HINT_RANGE, "0,100,0.01,or_greater,suffix:m²"), "set_hull_area", "get_hull_area");
@@ -88,17 +88,23 @@ RigidBody3D *PhysXBuoyancy3D::get_body() const {
 	return Object::cast_to<RigidBody3D>(get_parent());
 }
 
-PhysXWaterSurface3D *PhysXBuoyancy3D::get_water_surface() const {
-	return ObjectDB::get_instance<PhysXWaterSurface3D>(water_id);
+PhysXWaterBody3D *PhysXBuoyancy3D::get_water_surface() const {
+	PhysXWaterBody3D *water = ObjectDB::get_instance<PhysXWaterBody3D>(water_id);
+	if (water == nullptr && water_surface_path.is_empty()) {
+		// No water set: the one it's in (it may enter the tree after this node, or come and go).
+		water = PhysXWaterBody3D::find_for(this);
+		water_id = water != nullptr ? water->get_instance_id() : ObjectID();
+	}
+	return water;
 }
 
 float PhysXBuoyancy3D::get_water_height(const Vector3 &p_world_pos) const {
-	PhysXWaterSurface3D *water = get_water_surface();
+	PhysXWaterBody3D *water = get_water_surface();
 	return water != nullptr ? water->sample_height_excluding_wake(p_world_pos, wake_id) : -Math::INF;
 }
 
 void PhysXBuoyancy3D::_resolve() {
-	PhysXWaterSurface3D *water = Object::cast_to<PhysXWaterSurface3D>(get_node_or_null(water_surface_path));
+	PhysXWaterBody3D *water = water_surface_path.is_empty() ? nullptr : Object::cast_to<PhysXWaterBody3D>(get_node_or_null(water_surface_path));
 	water_id = water != nullptr ? water->get_instance_id() : ObjectID();
 	_find_wake();
 
@@ -146,6 +152,13 @@ void PhysXBuoyancy3D::_resolve() {
 	area = hull_area > 0.0f ? hull_area : MAX(bounds.size.x * bounds.size.z * 0.75f, 0.01f);
 	height = hull_height > 0.0f ? hull_height : MAX(bounds.size.y, 0.01f);
 	radius = ripple_radius > 0.0f ? ripple_radius : MAX(Math::sqrt(bounds.size.x * bounds.size.z) * 0.5f, 0.1f);
+	// Longer than it is wide: the water is pressed along it, not in a circle.
+	half_axis = Vector3();
+	half_width = MIN(bounds.size.x, bounds.size.z) * 0.5f;
+	const float half_length = MAX(bounds.size.x, bounds.size.z) * 0.5f;
+	if (ripple_radius <= 0.0f && half_length > half_width * 1.5f) {
+		half_axis = (bounds.size.z > bounds.size.x ? Vector3(0, 0, 1) : Vector3(1, 0, 0)) * (half_length - half_width);
+	}
 	point_depths.resize(points.size());
 	point_depths.fill(-Math::INF);
 }
@@ -167,7 +180,7 @@ void PhysXBuoyancy3D::_find_wake() {
 void PhysXBuoyancy3D::_physics_step() {
 	_find_wake();
 	RigidBody3D *body = get_body();
-	PhysXWaterSurface3D *water = get_water_surface();
+	PhysXWaterBody3D *water = get_water_surface();
 	if (body == nullptr || water == nullptr || points.is_empty()) {
 		submerged_fraction = 0.0f;
 		return;
@@ -189,7 +202,8 @@ void PhysXBuoyancy3D::_physics_step() {
 		const float d = MIN(depth, height);
 		used += d;
 		const Vector3 offset = wp - xf.origin;
-		const Vector3 v = lin + ang.cross(offset);
+		// Through the water: a current carries the body along.
+		const Vector3 v = lin + ang.cross(offset) - water->sample_velocity(wp);
 		// Archimedes for this point's share of the footprint, plus drag on
 		// the part that's in the water.
 		Vector3 force = up * (water_density * g * a * d);
@@ -209,7 +223,12 @@ void PhysXBuoyancy3D::_physics_step() {
 		if (proximity > 0.0f) {
 			const float speed_frac = lin.length() / ripple_reference_speed;
 			const float strength = CLAMP(ripple_rest_strength + (1.0f - ripple_rest_strength) * speed_frac, ripple_rest_strength, 1.0f) * proximity;
-			water->submit_sphere((int)(uint64_t)get_instance_id(), xf.origin, radius, strength);
+			if (half_axis == Vector3()) {
+				water->submit_sphere((int)(uint64_t)get_instance_id(), xf.origin, radius, strength);
+			} else {
+				const Vector3 axis = xf.basis.xform(half_axis);
+				water->submit_long_body((int)(uint64_t)get_instance_id(), xf.origin, Vector2(axis.x, axis.z), half_width, radius, strength);
+			}
 		} else {
 			water->clear_sphere((int)(uint64_t)get_instance_id());
 		}
@@ -228,7 +247,7 @@ void PhysXBuoyancy3D::_notification(int p_what) {
 			_physics_step();
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
-			PhysXWaterSurface3D *water = get_water_surface();
+			PhysXWaterBody3D *water = get_water_surface();
 			if (water != nullptr) {
 				water->clear_sphere((int)(uint64_t)get_instance_id());
 			}
@@ -267,7 +286,7 @@ void PhysXBuoyancy3D::set_hull_height(float p_height) {
 
 void PhysXBuoyancy3D::set_disturb_water(bool p_enabled) {
 	disturb_water = p_enabled;
-	PhysXWaterSurface3D *water = get_water_surface();
+	PhysXWaterBody3D *water = get_water_surface();
 	if (!disturb_water && water != nullptr) {
 		water->clear_sphere((int)(uint64_t)get_instance_id());
 	}
@@ -285,8 +304,8 @@ PackedStringArray PhysXBuoyancy3D::get_configuration_warnings() const {
 	if (Object::cast_to<RigidBody3D>(get_parent()) == nullptr) {
 		warnings.push_back(RTR("PhysXBuoyancy3D only floats a RigidBody3D: make it a child of one."));
 	}
-	if (water_surface_path.is_empty()) {
-		warnings.push_back(RTR("Set water_surface_path to the PhysXWaterSurface3D to float on."));
+	if (water_surface_path.is_empty() && is_inside_tree() && PhysXWaterBody3D::find_for(this) == nullptr) {
+		warnings.push_back(RTR("No water to float on: add a PhysXWaterSurface3D or a PhysXFlowingWater3D to the scene, or set water_surface_path."));
 	}
 	return warnings;
 }

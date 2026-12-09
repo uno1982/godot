@@ -31,6 +31,7 @@
 #include "physx_water_surface_3d.h"
 
 #include "physx_water_wake_3d.h"
+#include "water_look_inc.h"
 
 #include "core/config/engine.h"
 #include "core/math/face3.h"
@@ -75,7 +76,7 @@ namespace {
 // self-contained shading term in fragment() (unshaded, not Godot's real
 // PBR NORMAL) -- see fragment()'s own comment for why real PBR lighting on
 // this material caused a genuine overexposure bug.
-const char *WATER_SHADER_SRC = R"(
+const char *WATER_SHADER_SRC_A = R"(
 shader_type spatial;
 render_mode blend_mix, cull_disabled, unshaded;
 
@@ -295,20 +296,10 @@ vec3 surface_normal_pixel(vec2 world_xz) {
 	return normalize(cross(tz, tx));
 }
 
-float foam_hash(vec2 p) {
-	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-	p3 += dot(p3, p3.yzx + 33.33);
-	return fract((p3.x + p3.y) * p3.z);
-}
+)";
 
-float foam_value_noise(vec2 p) {
-	vec2 i = floor(p);
-	vec2 f = fract(p);
-	vec2 u = f * f * (3.0 - 2.0 * f);
-	return mix(mix(foam_hash(i), foam_hash(i + vec2(1.0, 0.0)), u.x),
-			mix(foam_hash(i + vec2(0.0, 1.0)), foam_hash(i + vec2(1.0, 1.0)), u.x), u.y);
-}
-
+// After WATER_LOOK_SHADER_INC (foam_value_noise(), foam_lace()).
+const char *WATER_SHADER_SRC_B = R"(
 // Visible foam for the water resting at world_xz: the persistent foam amount,
 // eroded by fixed-to-the-water noise so it breaks into lace as it fades.
 float foam_at(vec2 world_xz) {
@@ -319,17 +310,12 @@ float foam_at(vec2 world_xz) {
 	float amount = texture(ocean_foam_tex, cuv_o).r * fade;
 	// Wake foam at the displaced position, as surface_offset() reads the wake.
 	amount = max(amount, wake_foam(world_xz - choppiness * fade * texture(ocean_disp_tex, cuv_o).rg));
-	vec2 p = world_xz * foam_detail_scale;
-	float n = 0.5 * foam_value_noise(p) + 0.3 * foam_value_noise(p * 2.7 + 17.0) + 0.2 * foam_value_noise(p * 7.3 - 5.0);
-	// Gentle ramp: fresh foam is solid, thinning foam turns translucent and
-	// lacy as the noise eats into it, rather than cutting off at an edge.
-	float f = clamp(amount * (1.0 + foam_breakup) - n * foam_breakup, 0.0, 1.0);
-	return f * f * (3.0 - 2.0 * f);
+	return foam_lace(amount, world_xz);
 }
 
 // Visible shore foam at world_xz: finer, heavier lace at partial strength.
 )"
-							   R"(
+								 R"(
 // Ripple-grid UV for the shore's moving patterns (swash, wet sand, shore
 // foam), mirror-repeated past the simulated square: they carry on down the
 // beach without a seam instead of stretching the edge row into straight
@@ -643,12 +629,7 @@ void PhysXWaterSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_caustics_half_extent"), &PhysXWaterSurface3D::get_caustics_half_extent);
 	ClassDB::bind_method(D_METHOD("get_caustics_tile_size"), &PhysXWaterSurface3D::get_caustics_tile_size);
 
-	ClassDB::bind_method(D_METHOD("sample_height", "world_pos"), &PhysXWaterSurface3D::sample_height);
-	ClassDB::bind_method(D_METHOD("sample_height_excluding_wake", "world_pos", "wake"), &PhysXWaterSurface3D::_sample_height_excluding_wake_bind);
 	ClassDB::bind_method(D_METHOD("sample_vertical_speed", "world_pos"), &PhysXWaterSurface3D::sample_vertical_speed);
-	ClassDB::bind_method(D_METHOD("is_wet", "world_pos"), &PhysXWaterSurface3D::is_wet);
-	ClassDB::bind_method(D_METHOD("submit_sphere", "owner", "world_pos", "radius", "strength"), &PhysXWaterSurface3D::submit_sphere, DEFVAL(1.0f));
-	ClassDB::bind_method(D_METHOD("clear_sphere", "owner"), &PhysXWaterSurface3D::clear_sphere);
 	ClassDB::bind_method(D_METHOD("submit_impulse", "world_pos", "radius", "strength"), &PhysXWaterSurface3D::submit_impulse);
 
 	BIND_ENUM_CONSTANT(NORMAL_MODE_PER_PIXEL);
@@ -1010,7 +991,7 @@ void PhysXWaterSurface3D::_rebuild() {
 	if (water_material.is_null()) {
 		Ref<Shader> shader;
 		shader.instantiate();
-		shader->set_code(WATER_SHADER_SRC);
+		shader->set_code(String(WATER_SHADER_SRC_A) + WATER_LOOK_SHADER_INC + WATER_SHADER_SRC_B);
 		Ref<ShaderMaterial> m;
 		m.instantiate();
 		m->set_shader(shader);
@@ -1532,10 +1513,6 @@ void PhysXWaterSurface3D::set_wake_slot(int p_slot, const Ref<Texture2D> &p_heig
 		water_material->set_shader_parameter("wake_height_" + i, p_height);
 	}
 	water_material->set_shader_parameter("wake_rect_" + i, p_rect);
-}
-
-float PhysXWaterSurface3D::_sample_height_excluding_wake_bind(Vector3 p_world_pos, Object *p_wake) const {
-	return sample_height_excluding_wake(p_world_pos, p_wake != nullptr ? p_wake->get_instance_id() : ObjectID());
 }
 
 float PhysXWaterSurface3D::sample_height_excluding_wake(Vector3 p_world_pos, ObjectID p_wake) const {

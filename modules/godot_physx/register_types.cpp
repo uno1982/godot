@@ -76,6 +76,9 @@
 #include "vehicle/physx_vehicle_wheel_3d.h"
 #include "water/physx_boat_3d.h"
 #include "water/physx_buoyancy_3d.h"
+#include "water/physx_flowing_water_3d.h"
+#include "water/physx_water_body_3d.h"
+#include "water/physx_water_source_3d.h"
 #include "water/physx_water_spray_3d.h"
 #include "water/physx_water_surface_3d.h"
 #include "water/physx_water_wake_3d.h"
@@ -157,7 +160,10 @@ void initialize_godot_physx_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_CLASS(PhysXMirror3D);
 		// Runtime-bridge MVP probe, not public API yet -- see water/water_ripple_probe.h.
 		GDREGISTER_CLASS(WaterRippleProbe);
+		GDREGISTER_ABSTRACT_CLASS(PhysXWaterBody3D);
 		GDREGISTER_CLASS(PhysXWaterSurface3D);
+		GDREGISTER_CLASS(PhysXFlowingWater3D);
+		GDREGISTER_CLASS(PhysXWaterSource3D);
 		GDREGISTER_CLASS(PhysXBuoyancy3D);
 		GDREGISTER_CLASS(PhysXBoat3D);
 		GDREGISTER_CLASS(PhysXWaterWake3D);

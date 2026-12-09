@@ -32,7 +32,7 @@
 
 #include "physx_boat_3d.h"
 #include "physx_buoyancy_3d.h"
-#include "physx_water_surface_3d.h"
+#include "physx_water_body_3d.h"
 
 #include "core/config/engine.h"
 #include "core/object/class_db.h"
@@ -91,7 +91,7 @@ void PhysXWaterWake3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_grid_origin"), &PhysXWaterWake3D::get_grid_origin);
 	ClassDB::bind_method(D_METHOD("get_height_texture"), &PhysXWaterWake3D::get_height_texture);
 
-	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "water_surface_path", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "PhysXWaterSurface3D"), "set_water_surface_path", "get_water_surface_path");
+	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "water_surface_path", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "PhysXWaterBody3D"), "set_water_surface_path", "get_water_surface_path");
 	ADD_GROUP("Grid", "");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "size", PROPERTY_HINT_RANGE, "4,200,0.1,or_greater,suffix:m"), "set_size", "get_size");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "cells", PROPERTY_HINT_RANGE, "16,512,1"), "set_cells", "get_cells");
@@ -127,12 +127,12 @@ RigidBody3D *PhysXWaterWake3D::get_body() const {
 	return Object::cast_to<RigidBody3D>(get_parent());
 }
 
-PhysXWaterSurface3D *PhysXWaterWake3D::get_water_surface() const {
-	return ObjectDB::get_instance<PhysXWaterSurface3D>(water_id);
+PhysXWaterBody3D *PhysXWaterWake3D::get_water_surface() const {
+	return ObjectDB::get_instance<PhysXWaterBody3D>(water_id);
 }
 
 void PhysXWaterWake3D::_clear() {
-	PhysXWaterSurface3D *water = get_water_surface();
+	PhysXWaterBody3D *water = get_water_surface();
 	if (water != nullptr && slot >= 0) {
 		water->unregister_wake(slot);
 	}
@@ -151,7 +151,7 @@ void PhysXWaterWake3D::_clear() {
 void PhysXWaterWake3D::_build() {
 	_clear();
 	// The water: our own path, else the sibling buoyancy's.
-	PhysXWaterSurface3D *water = Object::cast_to<PhysXWaterSurface3D>(get_node_or_null(water_surface_path));
+	PhysXWaterBody3D *water = Object::cast_to<PhysXWaterBody3D>(get_node_or_null(water_surface_path));
 	PhysXBuoyancy3D *buoyancy = nullptr;
 	if (get_parent() != nullptr) {
 		for (int i = 0; i < get_parent()->get_child_count(); i++) {
@@ -162,10 +162,10 @@ void PhysXWaterWake3D::_build() {
 		}
 	}
 	if (water == nullptr && buoyancy != nullptr) {
-		water = Object::cast_to<PhysXWaterSurface3D>(buoyancy->get_node_or_null(buoyancy->get_water_surface_path()));
+		water = buoyancy->get_water_surface();
 	}
 	water_id = water != nullptr ? water->get_instance_id() : ObjectID();
-	if (water == nullptr) {
+	if (water == nullptr || (!water->draws_wakes() && !water->makes_wakes())) {
 		return;
 	}
 
@@ -184,6 +184,10 @@ void PhysXWaterWake3D::_build() {
 	length = hull_length > 0.0f ? hull_length : MAX(zmax - zmin, 0.5f);
 	beam = hull_beam > 0.0f ? hull_beam : MAX(xmax * 2.0f, 0.3f);
 	bow_z = hull_length > 0.0f ? length * 0.5f + hull_offset : zmax;
+
+	if (water->makes_wakes()) {
+		return; // no grid: _physics_step() hands the hull to the water, which makes the wake
+	}
 
 	solver = memnew(WaterWakeSolver);
 	if (!solver->is_available()) {
@@ -213,8 +217,12 @@ float PhysXWaterWake3D::_profile_at(float p_t) const {
 
 void PhysXWaterWake3D::_physics_step(double p_delta) {
 	RigidBody3D *body = get_body();
-	PhysXWaterSurface3D *water = get_water_surface();
-	if (body == nullptr || water == nullptr || solver == nullptr || !solver->is_built()) {
+	PhysXWaterBody3D *water = get_water_surface();
+	if (body == nullptr || water == nullptr) {
+		return;
+	}
+	const bool hand_over = water->makes_wakes();
+	if (!hand_over && (solver == nullptr || !solver->is_built())) {
 		return;
 	}
 	const Transform3D xf = body->get_global_transform();
@@ -231,8 +239,10 @@ void PhysXWaterWake3D::_physics_step(double p_delta) {
 	// aside), shallower astern.
 	Vector<WaterWakeSolver::Source> sources;
 	const Vector3 bow = xf.origin + fwd * bow_z;
-	for (int i = 0; i < source_count; i++) {
-		const float t = source_count > 1 ? (float)i / (source_count - 1) : 0.5f;
+	// The water's own waves are finer than a wake's grid: dips closer together, or they'd show as a row of dents.
+	const int dips = hand_over ? CLAMP((int)Math::ceil(length / MAX(beam * 0.25f, 0.05f)), source_count, (int)MAX_KEEL_SOURCES) : source_count;
+	for (int i = 0; i < dips; i++) {
+		const float t = dips > 1 ? (float)i / (dips - 1) : 0.5f;
 		const Vector3 p = bow - fwd * (length * t);
 		WaterWakeSolver::Source s;
 		s.world_xz = Vector2(p.x, p.z);
@@ -272,6 +282,30 @@ void PhysXWaterWake3D::_physics_step(double p_delta) {
 		sources.push_back(f);
 	}
 	pending_foam.clear();
+	if (hand_over) {
+		const Vector3 stern_at = bow - fwd * length;
+		PhysXWaterBody3D::WakeHull hull;
+		hull.bow = Vector2(bow.x, bow.z);
+		hull.stern = Vector2(stern_at.x, stern_at.z);
+		hull.half_beam = beam * 0.5f;
+		hull.foam = bow_foam * speed_frac * in_water;
+		hull.foam_push = foam_spread * MIN(speed_frac, 1.0f);
+		hull.foam_reach = MAX(beam * 3.0f, 2.0f);
+		for (int i = 0; i < 8; i++) {
+			hull.profile[i] = _profile_at(i / 7.0f);
+		}
+		for (const WaterWakeSolver::Source &s : sources) {
+			PhysXWaterBody3D::WakePiece piece;
+			piece.world_xz = s.world_xz;
+			piece.radius = s.radius;
+			piece.depth = s.depth;
+			piece.foam = s.foam;
+			piece.drift = s.drift;
+			hull.pieces.push_back(piece);
+		}
+		water->submit_wake(hull);
+		return;
+	}
 	const float border_cells = MAX(cells * 0.1f, 4.0f);
 	// Most of the grid trails behind: the wake is there, not ahead.
 	Vector2 heading(vel.x, vel.z);

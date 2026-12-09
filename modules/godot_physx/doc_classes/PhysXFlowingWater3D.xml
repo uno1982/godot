@@ -1,0 +1,281 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="PhysXFlowingWater3D" inherits="PhysXWaterBody3D" api_type="core" experimental="Its look, settings and behavior may still change." xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Water that flows over terrain, which may change while it runs: rivers, lakes, floods and channels dug into the ground.
+	</brief_description>
+	<description>
+		A square grid of cells over the ground, each with a depth of water, stepped on the GPU every physics tick: the shallow water equations on a staggered grid (after Chentanez and Müller, 2010), with the water's momentum carried along as Stelling and Duinmeijer do it (2003), so water runs out over dry ground at the right speed. Water flows downhill, fills hollows, runs over ledges, and finds its way through a channel the moment one is dug. No water is ever made or lost except by the sources, drains and edges you set, and the cost depends only on the grid, not on how much water there is (about 0.04 ms a tick for 256 by 256 cells, 0.3 ms for 1024 by 1024, on an RTX 5070).
+		The ground comes from the static collision under the water ([member terrain_collision_mask]), read when the water starts and by [method refresh_terrain]. Or from a [HeightMapShape3D] (set [member terrain] to its [CollisionShape3D]), read again whenever the shape changes: digging into the terrain is just editing the shape's [member HeightMapShape3D.map_data], and the water follows. Each cell keeps its water when its ground changes, so ground raised under water lifts it, and it runs off. [method set_terrain_heights] sets the ground directly instead.
+		Water comes from the starting fill up to [member water_level] ([member fill_on_start]), from sources and drains ([PhysXWaterSource3D] nodes, or [method add_source]), from [method add_water] and [method fill], and from the grid's edges ([member edge_mode]).
+		The grid is [member grid_resolution] cells of [member cell_size] a side, centered on the node's global position when it enters the tree (its rotation and scale are not used). It renders as a mesh with a vertex at every cell, raised to the water's surface, with [member water_material] (a default material is made if none is set). [method PhysXWaterBody3D.sample_height], [method sample_depth] and [method PhysXWaterBody3D.sample_velocity] read the water on the CPU, a frame or two behind the GPU.
+		Bodies with a [PhysXBuoyancy3D] float on it, drift with the current and make ripples, and a boat's [PhysXWaterWake3D] leaves its wake; none of them holds the water back or pushes it aside. The ripples, wakes and wind waves are only drawn: what floats rides the flow's own surface.
+		There is one water surface per column of cells: no water under overhangs or in caves.
+		Needs a [RenderingDevice] (Forward+ or Mobile): with none (headless), the water stays as it started and doesn't move. In the editor the water shows as it starts, unless [method set_editor_simulating] runs it there; a state captured from a run ([method capture_state]) can be stored in [member baked_state] to start from instead: a river already flowing as the game starts. The inspector's Simulate, Bake and Clear Bake buttons do this.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="add_caustics_receiver">
+			<return type="void" />
+			<param index="0" name="material" type="ShaderMaterial" />
+			<description>
+				Keeps [param material]'s caustics uniforms up to date every physics tick: [code]caustics_tex[/code] ([method get_caustics_texture]), [code]caustics_origin[/code], [code]caustics_light_right[/code], [code]caustics_light_up[/code], [code]caustics_half_extent[/code] and [code skip-lint]caustics_sun_direction[/code], the same names as the lake demo's receiver shader uses for [PhysXWaterSurface3D]. Adding a material twice has no effect.
+			</description>
+		</method>
+		<method name="add_source">
+			<return type="int" />
+			<param index="0" name="position" type="Vector3" />
+			<param index="1" name="radius" type="float" />
+			<param index="2" name="rate" type="float" />
+			<description>
+				Adds a source of water at [param position] (its height is not used), [param rate] cubic meters a second over the cells within [param radius] meters. A negative [param rate] drains water (never below dry). Returns an id for [method set_source_rate] and [method remove_source].
+			</description>
+		</method>
+		<method name="add_water">
+			<return type="void" />
+			<param index="0" name="position" type="Vector3" />
+			<param index="1" name="radius" type="float" />
+			<param index="2" name="depth" type="float" />
+			<description>
+				Adds water [param depth] meters deep over the cells within [param radius] meters of [param position], once, on the next physics tick.
+			</description>
+		</method>
+		<method name="capture_state" qualifiers="const">
+			<return type="Image" />
+			<description>
+				The water as it is now, for [member baked_state]: an [constant Image.FORMAT_RGBF] image with a pixel per cell, depth in red and the velocity's X and Z in green and blue. [code]null[/code] when the water isn't running (or [member cpu_readback] is off).
+			</description>
+		</method>
+		<method name="fill">
+			<return type="void" />
+			<param index="0" name="level" type="float" />
+			<description>
+				Raises the water everywhere to at least [param level] on the next physics tick; cells whose water is already higher keep it. Every hollow below [param level] fills, connected to the rest of the water or not.
+			</description>
+		</method>
+		<method name="get_caustics_half_extent" qualifiers="const">
+			<return type="float" />
+			<description>
+				Half the width of the square light-space map, in meters: a receiver maps its projected position to UV with [code](projected / (2.0 * half_extent)) + 0.5[/code].
+			</description>
+		</method>
+		<method name="get_caustics_light_right" qualifiers="const">
+			<return type="Vector3" />
+			<description>
+				The caustics map's horizontal axis in world space (unit length, perpendicular to [member caustics_sun_direction]).
+			</description>
+		</method>
+		<method name="get_caustics_light_up" qualifiers="const">
+			<return type="Vector3" />
+			<description>
+				The caustics map's vertical axis in world space (unit length, perpendicular to [member caustics_sun_direction]).
+			</description>
+		</method>
+		<method name="get_caustics_origin" qualifiers="const">
+			<return type="Vector3" />
+			<description>
+				The world-space center of the caustics map. It follows the camera (a third of [member caustics_window] ahead of it), in steps of 10 cm so the pattern doesn't crawl.
+			</description>
+		</method>
+		<method name="get_caustics_texture" qualifiers="const">
+			<return type="Texture2D" />
+			<description>
+				The caustics map, drawn on the GPU every physics tick as [PhysXWaterSurface3D]'s is. To sample it, take a receiver's world position relative to [method get_caustics_origin], project it onto [method get_caustics_light_right] and [method get_caustics_light_up], and map it through [method get_caustics_half_extent]. Red is the focused light (0 where the surface is flat). Green is 1 where the sun's ray through that spot crossed the water and 0 where it didn't: multiply by it, or ground beside the water gets light that never went through it. Blue is the water surface's height above the origin there, times green, so a receiver can fade the caustics in with its depth. The surface includes the flow's own slopes, the bodies' ripples ([member body_ripples]) and the wind's waves, calmed in shallow and running water as the water's material calms them. Null until [member caustics_enabled] is true and the node has built.
+			</description>
+		</method>
+		<method name="get_grid_center" qualifiers="const">
+			<return type="Vector2" />
+			<description>
+				The grid's center (world X and Z).
+			</description>
+		</method>
+		<method name="get_grid_size" qualifiers="const">
+			<return type="float" />
+			<description>
+				The grid's width (meters): [member grid_resolution] times [member cell_size].
+			</description>
+		</method>
+		<method name="get_state_texture" qualifiers="const">
+			<return type="Texture2D" />
+			<description>
+				The water on the GPU, one texel per cell over the grid ([method get_grid_center], [method get_grid_size]): [code]r[/code] the water's surface height (m, world), [code]g[/code] its depth, [code]b[/code] and [code]a[/code] its velocity along x and z (m/s). For other materials to read the water: a terrain that tints itself by the depth of water over it, as [code]demo/editor/water/flowing_water.tscn[/code]'s does. [code]null[/code] until the water simulates ([method is_simulating]); then the same texture for as long as the node lives.
+			</description>
+		</method>
+		<method name="get_terrain_heights" qualifiers="const">
+			<return type="PackedFloat32Array" />
+			<description>
+				The ground under every cell (world heights), [member grid_resolution] squared, row by row along Z, each row along X.
+			</description>
+		</method>
+		<method name="get_total_volume" qualifiers="const">
+			<return type="float" />
+			<description>
+				All the water on the grid (cubic meters), from the last readback (see [member cpu_readback]).
+			</description>
+		</method>
+		<method name="is_editor_simulating" qualifiers="const">
+			<return type="bool" />
+			<description>
+				[code]true[/code] while [method set_editor_simulating] runs the water in the editor.
+			</description>
+		</method>
+		<method name="is_simulating" qualifiers="const">
+			<return type="bool" />
+			<description>
+				[code]true[/code] once the water is running on the GPU.
+			</description>
+		</method>
+		<method name="refresh_terrain">
+			<return type="void" />
+			<description>
+				Reads the ground again: the [member terrain] shape (read again by itself whenever it changes) or the static collision under the water ([member terrain_collision_mask]); also goes back to them after [method set_terrain_heights].
+			</description>
+		</method>
+		<method name="remove_caustics_receiver">
+			<return type="void" />
+			<param index="0" name="material" type="ShaderMaterial" />
+			<description>
+				Stops updating [param material]'s caustics uniforms (see [method add_caustics_receiver]).
+			</description>
+		</method>
+		<method name="remove_source">
+			<return type="void" />
+			<param index="0" name="id" type="int" />
+			<description>
+				Removes a source added by [method add_source].
+			</description>
+		</method>
+		<method name="sample_depth" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="world_pos" type="Vector3" />
+			<description>
+				The water's depth (meters) at [param world_pos] (its height is not used), between the cells' centers; 0 off the grid.
+			</description>
+		</method>
+		<method name="set_editor_simulating">
+			<return type="void" />
+			<param index="0" name="simulating" type="bool" />
+			<description>
+				In the editor, runs the water as in the game ([code]true[/code]), or stops it and shows the starting water again ([code]false[/code]). Sources, terrain and settings can be changed while it runs. Does nothing outside the editor.
+			</description>
+		</method>
+		<method name="set_source_rate">
+			<return type="void" />
+			<param index="0" name="id" type="int" />
+			<param index="1" name="rate" type="float" />
+			<description>
+				Changes the rate (cubic meters a second) of a source added by [method add_source].
+			</description>
+		</method>
+		<method name="set_terrain_heights">
+			<return type="void" />
+			<param index="0" name="heights" type="PackedFloat32Array" />
+			<description>
+				Sets the ground under every cell (world heights), [member grid_resolution] squared, row by row along Z, each row along X; every cell keeps its water. Used instead of [member terrain] until [method refresh_terrain] or a new [member terrain].
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="baked_state" type="Image" setter="set_baked_state" getter="get_baked_state">
+			The water to start from instead of the fill up to [member water_level]: an image from [method capture_state], [member grid_resolution] pixels a side (any other size is ignored, with a warning). The inspector's Bake button saves one next to the scene.
+		</member>
+		<member name="body_ripple_amplitude" type="float" setter="set_body_ripple_amplitude" getter="get_body_ripple_amplitude" default="0.7">
+			How deep the dimple under a floating body is, times its radius and the strength it's submitted with ([method PhysXWaterBody3D.submit_sphere]); ripples spread from it as the body moves.
+		</member>
+		<member name="body_ripple_cell_size" type="float" setter="set_body_ripple_cell_size" getter="get_body_ripple_cell_size" default="0.1">
+			The size of the body ripples' cells (meters). Smaller cells show finer ripples, on a smaller window for the same cost.
+		</member>
+		<member name="body_ripple_damping" type="float" setter="set_body_ripple_damping" getter="get_body_ripple_damping" default="1.2">
+			How fast the body ripples die away (per second). They also die away quickly in water shallower than a few centimeters.
+		</member>
+		<member name="body_ripple_dispersion" type="bool" setter="set_body_ripple_dispersion" getter="get_body_ripple_dispersion" default="true">
+			Short body ripples travel slower than long ones, as on real deep water, for the depth they are in. It's what lets a boat slower than the water's long waves (about 5 m/s where it's 2.5 m deep) leave a wake, see [PhysXWaterWake3D]. Off, every ripple travels at the long waves' speed, and such a boat leaves hardly any waves.
+		</member>
+		<member name="body_ripple_window" type="float" setter="set_body_ripple_window" getter="get_body_ripple_window" default="48.0">
+			How far across (meters) the body ripples are simulated, around the current camera (around the grid's center without one). They fade out toward its edges; ripples that drift out are lost.
+		</member>
+		<member name="body_ripples" type="bool" setter="set_body_ripples" getter="get_body_ripples" default="true">
+			Bodies in the water ([PhysXBuoyancy3D]) make ripples on it, spreading from them, carried along by the current and tilting the surface's light ([member body_ripple_window] squared over [member body_ripple_cell_size] squared cells, simulated on the GPU every tick).
+		</member>
+		<member name="caustics_enabled" type="bool" setter="set_caustics_enabled" getter="get_caustics_enabled" default="false">
+			Draws the caustics map ([method get_caustics_texture]) every physics tick. Off by default: the pass costs GPU time and caustics only show over ground seen through fairly clear, shallow water, so turn it on where you have that.
+		</member>
+		<member name="caustics_reference_depth" type="float" setter="set_caustics_reference_depth" getter="get_caustics_reference_depth" default="2.5">
+			How far below the surface, along the refracted ray, the light is mapped. Deeper focuses the waves' light into sharper, brighter lines; the default matches [member PhysXWaterSurface3D.caustics_reference_depth].
+		</member>
+		<member name="caustics_sun_direction" type="Vector3" setter="set_caustics_sun_direction" getter="get_caustics_sun_direction" default="Vector3(-0.35, -1, -0.25)">
+			The direction the sunlight travels (from the sun). Set it from the scene's [DirectionalLight3D]: [code]-sun.global_transform.basis.z[/code].
+		</member>
+		<member name="caustics_window" type="float" setter="set_caustics_window" getter="get_caustics_window" default="48.0">
+			The width in meters of the square of water the caustics are drawn for, ahead of the camera. The map is 2048 texels a side whatever its width, so a smaller window gives finer caustics.
+		</member>
+		<member name="cell_size" type="float" setter="set_cell_size" getter="get_cell_size" default="0.5">
+			The size of a cell (meters). Smaller cells show finer streams, on a smaller area for the same [member grid_resolution].
+		</member>
+		<member name="cpu_readback" type="bool" setter="set_cpu_readback" getter="get_cpu_readback" default="true">
+			Reads the water back to the CPU after every tick, for [method PhysXWaterBody3D.sample_height] and the other queries ([member grid_resolution] squared times 8 bytes). Turn it off for water that is only drawn.
+		</member>
+		<member name="damping" type="float" setter="set_damping" getter="get_damping" default="0.02">
+			How fast the water's flow dies away by itself (a fraction a second), besides [member friction]: lets still water settle. Keep it small: it also caps how fast water runs downhill, at gravity times the slope over [member damping] (49 m/s on a 1 in 10 slope at 0.02).
+		</member>
+		<member name="edge_mode" type="int" setter="set_edge_mode" getter="get_edge_mode" enum="PhysXFlowingWater3D.EdgeMode" default="0">
+			What happens at the grid's edges.
+		</member>
+		<member name="fill_on_start" type="bool" setter="set_fill_on_start" getter="get_fill_on_start" default="true">
+			Fills every cell up to [member water_level] when the water starts: every hollow below it, connected to the rest or not.
+		</member>
+		<member name="foam_amount" type="float" setter="set_foam_amount" getter="get_foam_amount" default="0.3">
+			How fast foam forms where the water churns: where its velocity changes quickly from cell to cell (shear, currents meeting at a confluence or around an obstacle, water speeding up over a drop or piling up below one). Water that's only fast, a smooth chute, stays clear. The current carries the foam downstream in streaks, it gathers against the banks it's carried into, and it fades over [member foam_lifetime]. Still water makes none, so a lake's shore stays clear. [code]0[/code] turns new foam off.
+		</member>
+		<member name="foam_lifetime" type="float" setter="set_foam_lifetime" getter="get_foam_lifetime" default="4.0">
+			Seconds the foam takes to fade (to about a third) once the water stops making it.
+		</member>
+		<member name="friction" type="float" setter="set_friction" getter="get_friction" default="0.01">
+			The bed's friction coefficient (drag = friction times the speed squared over the depth, as in Manning's law): slows shallow, fast water most. 0.01 is a natural stream bed; 0 lets the water run without losing speed.
+		</member>
+		<member name="grid_resolution" type="int" setter="set_grid_resolution" getter="get_grid_resolution" default="256">
+			Cells along each side of the grid.
+		</member>
+		<member name="substeps" type="int" setter="set_substeps" getter="get_substeps" default="4">
+			Steps of the solver per physics tick. More keep fast, deep water stable at large [member cell_size]s; each costs the same.
+		</member>
+		<member name="terrain" type="NodePath" setter="set_terrain" getter="get_terrain" default="NodePath(&quot;&quot;)">
+			A [CollisionShape3D] with a [HeightMapShape3D]: the ground under the water, read straight from the shape (and again whenever it changes). Without one, the ground comes from the static collision under the water (see [member terrain_collision_mask]).
+		</member>
+		<member name="terrain_collision_mask" type="int" setter="set_terrain_collision_mask" getter="get_terrain_collision_mask" default="1">
+			Without a [member terrain] shape, the ground is the top of the first static body straight down at each cell's center, on these collision layers: any terrain system that has collision (a mesh terrain, a terrain plugin's collision, CSG), and buildings, walls and rocks too, which hold the water back. Bodies that move (rigid, character, animatable) aren't ground. The water reads it on its first physics step, once every body in the scene is in, and again on [method refresh_terrain] (call it after changing the ground). Where nothing is hit, and with [code]0[/code], the ground is flat at the node's height. One ground per column: a bridge counts as ground, the water won't flow under it.
+		</member>
+		<member name="water_level" type="float" setter="set_water_level" getter="get_water_level" default="0.0">
+			The level the water starts at (see [member fill_on_start]), and the water level outside the edges with [constant EDGE_MODE_WATER_LEVEL].
+		</member>
+		<member name="water_material" type="ShaderMaterial" setter="set_water_material" getter="get_water_material">
+			The water's material. Its shader reads [code]state_tex[/code] (r: the surface height, g: the depth, b and a: the velocity along X and Z), [code]grid_center[/code], [code]grid_size[/code] and [code skip-lint]cell_size[/code]; the default one also [code]wet_tex[/code] (how wet the ground is) and [code]foam_tex[/code] (the foam, see [member foam_amount]). When none is set, the node uses a default of its own (not stored in this property, so a saved scene doesn't carry it): light through the water fading with depth, the sky's reflection, a soft clear edge at the shore, foam where the water churns, the wind's waves (see [member wind_speed]), and on running water ripples carried by the current (a fine chop rolling down shallow sheets and water just poured); the foam's lace drifts with the current.
+		</member>
+		<member name="wet_ground_dry_time" type="float" setter="set_wet_ground_dry_time" getter="get_wet_ground_dry_time" default="12.0">
+			Ground the water has left stays wet, and the default material draws it darker and glossier ([code]wet_sand_color[/code], like [PhysXWaterSurface3D]'s wet sand), drying back raggedly over about this many seconds.
+		</member>
+		<member name="wind_direction" type="Vector2" setter="set_wind_direction" getter="get_wind_direction" default="Vector2(1, 0.4)">
+			The direction the wind blows (X and Z; need not be normalized).
+		</member>
+		<member name="wind_fetch" type="float" setter="set_wind_fetch" getter="get_wind_fetch" default="100000.0">
+			How far (meters) the wind has blown over water: shorter makes smaller, calmer waves (a pond's size for a sheltered pond), as on a [PhysXWaterSurface3D].
+		</member>
+		<member name="wind_speed" type="float" setter="set_wind_speed" getter="get_wind_speed" default="6.0">
+			The wind over the water (m/s). It raises small waves, the same wind sea a [PhysXWaterSurface3D] makes (an FFT ocean spectrum), on a tile of [member wind_tile_size] repeated over the water; the default material tilts its light by them (they don't move the surface or what floats on it). They calm in the shallows and give way to the current's ripples on running water. 0 turns them off.
+		</member>
+		<member name="wind_tile_size" type="float" setter="set_wind_tile_size" getter="get_wind_tile_size" default="16.0">
+			The size (meters) of the tile the wind's waves repeat on: also the longest wave. Larger hides the repeat, at the cost of the shortest waves' detail.
+		</member>
+	</members>
+	<constants>
+		<constant name="EDGE_MODE_WALL" value="0" enum="EdgeMode">
+			The edges are walls: water stays on the grid.
+		</constant>
+		<constant name="EDGE_MODE_WATER_LEVEL" value="1" enum="EdgeMode">
+			Outside the edges is water at [member water_level]: the edges let water in and out to keep that level, like a sea or a lake beyond the grid.
+		</constant>
+		<constant name="EDGE_MODE_OPEN" value="2" enum="EdgeMode">
+			Water flows off the edges and is gone.
+		</constant>
+	</constants>
+</class>

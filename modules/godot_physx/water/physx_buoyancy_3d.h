@@ -32,10 +32,11 @@
 
 #include "scene/3d/node_3d.h"
 
-class PhysXWaterSurface3D;
+class PhysXWaterBody3D;
 class RigidBody3D;
 
-// Floats its parent RigidBody3D on a PhysXWaterSurface3D. Sample points on
+// Floats its parent RigidBody3D on water (a PhysXWaterBody3D: PhysXWaterSurface3D or PhysXFlowingWater3D, whose
+// current carries it along). Sample points on
 // the hull each carry a share of the hull's footprint: the water pushes each
 // one up by the weight of the water it displaces (density * g * area *
 // depth, up to hull_height), so the body settles at its real draft and
@@ -58,12 +59,14 @@ class PhysXBuoyancy3D : public Node3D {
 	float ripple_reference_speed = 5.0f;
 
 	// Resolved at runtime.
-	ObjectID water_id;
+	mutable ObjectID water_id; // found on first use when water_surface_path is empty
 	ObjectID wake_id; // a sibling PhysXWaterWake3D: its own dip doesn't count
 	PackedVector3Array points; // in use (explicit or generated)
 	float area = 1.0f;
 	float height = 0.5f;
 	float radius = 1.0f;
+	Vector3 half_axis; // the body's space: its center to near its end, when longer than wide (else zero)
+	float half_width = 0.5f;
 	float submerged_fraction = 0.0f;
 	PackedFloat32Array point_depths;
 
@@ -77,7 +80,7 @@ protected:
 
 public:
 	RigidBody3D *get_body() const;
-	PhysXWaterSurface3D *get_water_surface() const;
+	PhysXWaterBody3D *get_water_surface() const;
 
 	void set_water_surface_path(const NodePath &p_path);
 	NodePath get_water_surface_path() const { return water_surface_path; }

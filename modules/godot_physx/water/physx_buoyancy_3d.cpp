@@ -53,6 +53,8 @@ void PhysXBuoyancy3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_hull_area"), &PhysXBuoyancy3D::get_hull_area);
 	ClassDB::bind_method(D_METHOD("set_hull_height", "height"), &PhysXBuoyancy3D::set_hull_height);
 	ClassDB::bind_method(D_METHOD("get_hull_height"), &PhysXBuoyancy3D::get_hull_height);
+	ClassDB::bind_method(D_METHOD("set_draft", "draft"), &PhysXBuoyancy3D::set_draft);
+	ClassDB::bind_method(D_METHOD("get_draft"), &PhysXBuoyancy3D::get_draft);
 	ClassDB::bind_method(D_METHOD("set_water_density", "density"), &PhysXBuoyancy3D::set_water_density);
 	ClassDB::bind_method(D_METHOD("get_water_density"), &PhysXBuoyancy3D::get_water_density);
 	ClassDB::bind_method(D_METHOD("set_linear_drag", "drag"), &PhysXBuoyancy3D::set_linear_drag);
@@ -71,12 +73,14 @@ void PhysXBuoyancy3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_point_depths"), &PhysXBuoyancy3D::get_point_depths);
 	ClassDB::bind_method(D_METHOD("get_effective_sample_points"), &PhysXBuoyancy3D::get_effective_sample_points);
 	ClassDB::bind_method(D_METHOD("get_water_height", "world_pos"), &PhysXBuoyancy3D::get_water_height);
+	ClassDB::bind_method(D_METHOD("get_water_velocity", "world_pos"), &PhysXBuoyancy3D::get_water_velocity);
 
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "water_surface_path", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "PhysXWaterBody3D"), "set_water_surface_path", "get_water_surface_path");
 	ADD_GROUP("Hull", "");
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_VECTOR3_ARRAY, "sample_points"), "set_sample_points", "get_sample_points");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "hull_area", PROPERTY_HINT_RANGE, "0,100,0.01,or_greater,suffix:m²"), "set_hull_area", "get_hull_area");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "hull_height", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater,suffix:m"), "set_hull_height", "get_hull_height");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "draft", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater,suffix:m"), "set_draft", "get_draft");
 	ADD_GROUP("Water", "");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "water_density", PROPERTY_HINT_RANGE, "1,2000,1,or_greater,suffix:kg/m³"), "set_water_density", "get_water_density");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "linear_drag", PROPERTY_HINT_RANGE, "0,1000,0.1,or_greater"), "set_linear_drag", "get_linear_drag");
@@ -105,6 +109,11 @@ PhysXWaterBody3D *PhysXBuoyancy3D::get_water_surface() const {
 float PhysXBuoyancy3D::get_water_height(const Vector3 &p_world_pos) const {
 	PhysXWaterBody3D *water = get_water_surface();
 	return water != nullptr ? water->sample_height_excluding_wake(p_world_pos, wake_id) : -Math::INF;
+}
+
+Vector3 PhysXBuoyancy3D::get_water_velocity(const Vector3 &p_world_pos) const {
+	PhysXWaterBody3D *water = get_water_surface();
+	return water != nullptr ? water->sample_velocity(p_world_pos) : Vector3();
 }
 
 void PhysXBuoyancy3D::_resolve() {
@@ -252,6 +261,15 @@ float PhysXBuoyancy3D::_displaced_fraction(float p_t) const {
 	return (Math::acos(c) - c * Math::sqrt(MAX(1.0f - c * c, 0.0f))) / (float)Math::PI;
 }
 
+// With a draft set, the density at which the water holds p_mass up when the hull is that deep.
+float PhysXBuoyancy3D::_effective_density(float p_mass) const {
+	if (!(draft > 0.0f)) {
+		return water_density;
+	}
+	const float t = CLAMP(draft / height, 0.01f, 1.0f);
+	return p_mass / MAX(area * height * _displaced_fraction(t), 0.000001f);
+}
+
 void PhysXBuoyancy3D::_physics_step() {
 	_find_wake();
 	RigidBody3D *body = get_body();
@@ -266,6 +284,7 @@ void PhysXBuoyancy3D::_physics_step() {
 	const Vector3 lin = body->get_linear_velocity();
 	const Vector3 ang = body->get_angular_velocity();
 	const float a = area / points.size();
+	const float density = _effective_density(body->get_mass());
 	// How far the lowest side is below each point, and how deep that has to be for all of the point's share to be under.
 	float below = round_radius;
 	float full = height;
@@ -290,7 +309,7 @@ void PhysXBuoyancy3D::_physics_step() {
 		const Vector3 v = lin + ang.cross(offset) - water->sample_velocity(wp);
 		// Archimedes for this point's share of the footprint, plus drag on
 		// the part that's in the water.
-		const Vector3 lift = up * (water_density * g * a * height * _displaced_fraction(t));
+		const Vector3 lift = up * (density * g * a * height * _displaced_fraction(t));
 		const Vector3 drag = v * (-linear_drag * a * t);
 		if (block != Vector3()) {
 			// Level with the body's center: gripped below it, a crate pulled along would trip over its own drag.

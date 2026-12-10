@@ -70,7 +70,34 @@ float PhysXWaterBody3D::_sample_height_excluding_wake_bind(Vector3 p_world_pos, 
 	return sample_height_excluding_wake(p_world_pos, p_wake != nullptr ? p_wake->get_instance_id() : ObjectID());
 }
 
+bool PhysXWaterBody3D::covers(Vector3 p_world_pos) const {
+	bool inside = true;
+	GDVIRTUAL_CALL(_covers, p_world_pos, inside);
+	return inside;
+}
+
+float PhysXWaterBody3D::sample_height(Vector3 p_world_pos) const {
+	float height = 0.0f;
+	if (GDVIRTUAL_CALL(_sample_height, p_world_pos, height)) {
+		return height;
+	}
+	return is_inside_tree() ? get_global_position().y : 0.0f;
+}
+
+Vector3 PhysXWaterBody3D::sample_velocity(Vector3 p_world_pos) const {
+	Vector3 velocity;
+	GDVIRTUAL_CALL(_sample_velocity, p_world_pos, velocity);
+	return velocity;
+}
+
+bool PhysXWaterBody3D::is_wet(Vector3 p_world_pos) const {
+	return Math::is_finite(sample_height(p_world_pos));
+}
+
 void PhysXWaterBody3D::_bind_methods() {
+	GDVIRTUAL_BIND(_sample_height, "world_pos");
+	GDVIRTUAL_BIND(_sample_velocity, "world_pos");
+	GDVIRTUAL_BIND(_covers, "world_pos");
 	ClassDB::bind_method(D_METHOD("sample_height", "world_pos"), &PhysXWaterBody3D::sample_height);
 	ClassDB::bind_method(D_METHOD("sample_height_excluding_wake", "world_pos", "wake"), &PhysXWaterBody3D::_sample_height_excluding_wake_bind);
 	ClassDB::bind_method(D_METHOD("sample_velocity", "world_pos"), &PhysXWaterBody3D::sample_velocity);

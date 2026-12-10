@@ -29,6 +29,13 @@
 				How much of the hull's buoyancy is in use this physics tick: [code]0[/code] out of the water, [code]1[/code] fully under.
 			</description>
 		</method>
+		<method name="get_water_velocity" qualifiers="const">
+			<return type="Vector3" />
+			<param index="0" name="world_pos" type="Vector3" />
+			<description>
+				The velocity of the water at [param world_pos] (see [method PhysXWaterBody3D.sample_velocity]): a river's current. Zero without any water.
+			</description>
+		</method>
 		<method name="get_water_height" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="world_pos" type="Vector3" />
@@ -43,6 +50,9 @@
 		</member>
 		<member name="disturb_water" type="bool" setter="set_disturb_water" getter="get_disturb_water" default="true">
 			Push the water's ripple layer where the body floats, more as it moves.
+		</member>
+		<member name="draft" type="float" setter="set_draft" getter="get_draft" default="0.0">
+			How deep the body sits in still water (m), from its lowest point to the waterline, whatever its mass: the water's push is scaled to hold it there. [code]0[/code] lets the mass decide, with [member water_density] and the hull's volume. A draft deeper than [member hull_height] (by default, the body's own height) just covers the body. A shallow draft on a tall body makes for a strong push once it's pressed under, so it pops back up.
 		</member>
 		<member name="hull_area" type="float" setter="set_hull_area" getter="get_hull_area" default="0.0">
 			The hull's footprint on the water (m²), shared between the sample points. With the body's mass it sets the draft: a body floats when [code]water_density * hull_area * depth[/code] equals its mass. [code]0[/code] uses three quarters of the collision shapes' bounding footprint (for a single ball, capsule or cylinder, what gives the shape's own volume, and its round underside is taken into account: a light one sinks deeper than [code]mass / (water_density * hull_area)[/code]).

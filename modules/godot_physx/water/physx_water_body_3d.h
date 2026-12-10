@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/object/gdvirtual.gen.h"
 #include "core/templates/local_vector.h"
 #include "scene/3d/node_3d.h"
 
@@ -37,7 +38,7 @@ class Texture2D;
 
 // What floats on water (PhysXBuoyancy3D, PhysXBoat3D, PhysXWaterSpray3D, PhysXWaterWake3D) asks of it: its surface's
 // height and velocity, and whether a body may disturb it. PhysXWaterSurface3D (still water with ripples and an ocean)
-// and PhysXFlowingWater3D (water flowing over terrain) both are one.
+// and PhysXFlowingWater3D (water flowing over terrain) both are one. A script can extend it for water of its own.
 class PhysXWaterBody3D : public Node3D {
 	GDCLASS(PhysXWaterBody3D, Node3D);
 
@@ -46,6 +47,10 @@ protected:
 	void _notification(int p_what);
 	float _sample_height_excluding_wake_bind(Vector3 p_world_pos, Object *p_wake) const;
 
+	GDVIRTUAL1RC(float, _sample_height, Vector3)
+	GDVIRTUAL1RC(Vector3, _sample_velocity, Vector3)
+	GDVIRTUAL1RC(bool, _covers, Vector3)
+
 public:
 	static StringName group_name() { return SNAME("_physx_water_body"); }
 	// The water a node floating with no water set floats on: in its world, the first whose area holds the node
@@ -53,14 +58,15 @@ public:
 	static PhysXWaterBody3D *find_for(const Node3D *p_node);
 
 	// Whether p_world_pos is over this water's area (a flowing water's grid); unbounded water covers everything.
-	virtual bool covers(Vector3 p_world_pos) const { return true; }
-	// The height of the water's surface over (or under) p_world_pos.
-	virtual float sample_height(Vector3 p_world_pos) const { return 0.0f; }
+	virtual bool covers(Vector3 p_world_pos) const;
+	// The height of the water's surface over (or under) p_world_pos; -INF where there is none. A script's water without
+	// _sample_height() is flat, at the node.
+	virtual float sample_height(Vector3 p_world_pos) const;
 	// The same without the wake p_wake draws (a body's own wake mustn't lift it).
 	virtual float sample_height_excluding_wake(Vector3 p_world_pos, ObjectID p_wake) const { return sample_height(p_world_pos); }
 	// The water's own velocity there (a current), horizontal; zero for still water.
-	virtual Vector3 sample_velocity(Vector3 p_world_pos) const { return Vector3(); }
-	virtual bool is_wet(Vector3 p_world_pos) const { return true; }
+	virtual Vector3 sample_velocity(Vector3 p_world_pos) const;
+	virtual bool is_wet(Vector3 p_world_pos) const;
 
 	// A body in the water, as a sphere, every physics tick while it's there (p_strength 0 to 1: how hard it
 	// disturbs the water); clear_sphere() when it leaves. Water that a body can't disturb ignores both.

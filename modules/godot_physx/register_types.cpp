@@ -160,7 +160,7 @@ void initialize_godot_physx_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_CLASS(PhysXMirror3D);
 		// Runtime-bridge MVP probe, not public API yet -- see water/water_ripple_probe.h.
 		GDREGISTER_CLASS(WaterRippleProbe);
-		GDREGISTER_ABSTRACT_CLASS(PhysXWaterBody3D);
+		GDREGISTER_VIRTUAL_CLASS(PhysXWaterBody3D);
 		GDREGISTER_CLASS(PhysXWaterSurface3D);
 		GDREGISTER_CLASS(PhysXFlowingWater3D);
 		GDREGISTER_CLASS(PhysXWaterSource3D);

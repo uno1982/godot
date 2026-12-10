@@ -30,6 +30,9 @@
 		<member name="angular_damping" type="Vector3" setter="set_angular_damping" getter="get_angular_damping" default="Vector3(300, 500, 150)">
 			Rotational damping (N·m per rad/s) in the boat's frame: [code]x[/code] pitch, [code]y[/code] yaw, [code]z[/code] roll.
 		</member>
+		<member name="follow_current" type="bool" setter="set_follow_current" getter="is_following_current" default="false">
+			If [code]true[/code], the hull's drag and the propeller's leg work on the boat's speed through the water instead of over the ground: the current of a [PhysXFlowingWater3D] carries the boat along, turns it where the water at the bow runs faster than at the stern, and is something to steer against. If [code]false[/code], the boat handles in a river as it does on still water. ([PhysXBuoyancy3D]'s drag always works on the speed through the water; it is weak by default.)
+		</member>
 		<member name="hull_drag" type="Vector3" setter="set_hull_drag" getter="get_hull_drag" default="Vector3(250, 400, 18)">
 			Quadratic hull drag (N per (m/s)²) in the boat's frame: [code]x[/code] sideways, [code]y[/code] vertical, [code]z[/code] along the keel. Keep [code]z[/code] low and [code]x[/code] high for a hull that carves turns instead of skidding; [code]z[/code] with [member max_thrust] sets the top speed, where thrust equals [code]z * v² + hull_linear_drag.z * v[/code].
 		</member>

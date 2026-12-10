@@ -1679,10 +1679,16 @@ either; left empty, the buoyancy floats on the water the body is in, so a boat
 scene dropped into any level with water floats without wiring). Buoyancy and the boat only apply `RigidBody3D` forces,
 so they work with whichever physics engine is selected, Jolt included.
 
-- **`PhysXBuoyancy3D`** floats the body: sample points on the hull (six from
-  its collision shapes' bounds by default) each carry a share of `hull_area`
+- **`PhysXBuoyancy3D`** floats the body: sample points on the hull (from its
+  collision shapes by default) each carry a share of `hull_area`
   and are pushed up by the water they displace, so the body settles at its
-  real draft, pitches and rolls with the waves and rights itself. It reads the
+  real draft, pitches and rolls with the waves and rights itself. By
+  default a crate or the like is filled with blocks, each pushed from its lowest
+  side, so it floats on its side or upside down too; a boat's hull (next to a
+  `PhysXBoat3D` or `PhysXWaterWake3D`) gets six points on its bottom. A body that
+  is a single ball, capsule or cylinder is pushed on its lowest side instead, by
+  its shape's own volume, so balls, logs and barrels float as deep as real ones
+  however they roll. It reads the
   water with `sample_height()`, refreshed every physics tick, waves and other
   bodies' wakes included.
 - **`PhysXBoat3D`** drives it: thrust from a propeller at `propeller_position`
@@ -1808,9 +1814,6 @@ For deterministic lockstep multiplayer, use the Jolt backend.
   the ripples, boat wakes or wind waves drawn on it. `PhysXBoat3D`'s motor and
   hull drag don't take the current into account (`PhysXBuoyancy3D`'s drag does).
   The grid doesn't follow the camera, and the water ends at its edge.
-- **Rolling floaters.** `PhysXBuoyancy3D`'s default points are on the underside
-  of the body, so a ball or a log that rolls over sinks deeper: give those
-  `sample_points` all round (and a `hull_area`), as the flowing water demo does.
 - **Hair (`PhysXGroom3D`)** simulation keeps strands off capsules and
   spheres only (no boxes, meshes or the floor) and off at most 16 of them,
   and the strands don't collide with each other. Screen Space hair writes its

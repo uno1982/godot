@@ -62,16 +62,20 @@ class PhysXBuoyancy3D : public Node3D {
 	mutable ObjectID water_id; // found on first use when water_surface_path is empty
 	ObjectID wake_id; // a sibling PhysXWaterWake3D: its own dip doesn't count
 	PackedVector3Array points; // in use (explicit or generated)
+	float round_radius = 0.0f; // a round body: the points are inside it, and the water pushes this far below each (else 0)
+	Vector3 block; // any other body but a boat: the points are the middles of blocks that fill it, this far to their sides (else zero)
 	float area = 1.0f;
 	float height = 0.5f;
 	float radius = 1.0f;
 	Vector3 half_axis; // the body's space: its center to near its end, when longer than wide (else zero)
 	float half_width = 0.5f;
+	bool round_sphere = false; // a ball, not a log or a barrel
 	float submerged_fraction = 0.0f;
 	PackedFloat32Array point_depths;
 
 	void _resolve();
 	void _find_wake();
+	float _displaced_fraction(float p_t) const;
 	void _physics_step();
 
 protected:

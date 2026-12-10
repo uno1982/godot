@@ -1,15 +1,47 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <class name="PhysXWaterBody3D" inherits="Node3D" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
 	<brief_description>
-		The water that floating bodies, wakes and spray work with: a [PhysXWaterSurface3D] or a [PhysXFlowingWater3D].
+		The water that floating bodies, wakes and spray work with: a [PhysXWaterSurface3D], a [PhysXFlowingWater3D] or a script's own.
 	</brief_description>
 	<description>
-		The base of the module's water nodes, and what [PhysXBuoyancy3D], [PhysXBoat3D], [PhysXWaterWake3D] and [PhysXWaterSpray3D] point at: they work the same on a [PhysXWaterSurface3D] (a lake or sea with ripples and an FFT ocean) and on a [PhysXFlowingWater3D] (water flowing over terrain that can change), through the methods here. It cannot be created on its own.
+		The base of the module's water nodes, and what [PhysXBuoyancy3D], [PhysXBoat3D], [PhysXWaterWake3D] and [PhysXWaterSpray3D] point at: they work the same on a [PhysXWaterSurface3D] (a lake or sea with ripples and an FFT ocean) and on a [PhysXFlowingWater3D] (water flowing over terrain that can change), through the methods here.
+		It cannot be created on its own, but a script can extend it for water of its own: an ocean drawn by another shader, or the sea with a whirlpool in it. Bodies then float on what [method _sample_height] returns and drift with [method _sample_velocity]. Nothing is drawn, and its [PhysXWaterWake3D]s don't run.
+		[codeblock]
+		extends PhysXWaterBody3D
+
+		@export var sea: PhysXWaterSurface3D
+
+		func _sample_height(world_pos: Vector3) -&gt; float:
+			var away := Vector2(world_pos.x - global_position.x, world_pos.z - global_position.z).length()
+			return sea.sample_height(world_pos) - 4.0 * exp(-away * away / 100.0)
+		[/codeblock]
+		Point [member PhysXBuoyancy3D.water_surface_path] at it, or leave that empty and give it a [method _covers].
 		A water that has no use for one of them leaves it at a plain default: [method sample_velocity] is zero on still water, and [PhysXFlowingWater3D] has no ripple layer for [method submit_sphere] to push down, nor wakes to leave out of [method sample_height_excluding_wake].
 	</description>
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="_covers" qualifiers="virtual const">
+			<return type="bool" />
+			<param index="0" name="world_pos" type="Vector3" />
+			<description>
+				Whether [param world_pos] is over this water's area. A floating body with no [member PhysXBuoyancy3D.water_surface_path] takes the first water in the scene tree's order that covers it. [code]true[/code] everywhere when not overridden.
+			</description>
+		</method>
+		<method name="_sample_height" qualifiers="virtual const">
+			<return type="float" />
+			<param index="0" name="world_pos" type="Vector3" />
+			<description>
+				The height of the water's surface at [param world_pos]'s XZ, or [code]-INF[/code] where there is no water. Called for every sample point of every body floating on it, every physics tick: keep it cheap. Not overridden, the water is flat, at the node's height.
+			</description>
+		</method>
+		<method name="_sample_velocity" qualifiers="virtual const">
+			<return type="Vector3" />
+			<param index="0" name="world_pos" type="Vector3" />
+			<description>
+				The water's velocity (meters a second) at [param world_pos]: a current. Zero when not overridden.
+			</description>
+		</method>
 		<method name="clear_sphere">
 			<return type="void" />
 			<param index="0" name="owner" type="int" />
@@ -30,7 +62,7 @@
 			<description>
 				The height of the water's surface at [param world_pos]'s XZ ([code]world_pos.y[/code] is ignored), bilinearly sampled from the last readback (refreshed every physics tick, a few frames behind the GPU simulation -- fine for buoyancy, not meant for sub-frame precision).
 				Returns [code]-INF[/code] where [method is_wet] is [code]false[/code], so anything comparing a point's height against it -- a buoyancy script's submersion depth -- reads "not in water" there.
-				On a [PhysXWaterSurface3D] it is the ripple and ocean layers plus its [member PhysXWaterSurface3D.water_level] and any [PhysXWaterWake3D] wakes there; past the simulated square (with a [member PhysXWaterSurface3D.render_extent]) the FFT ocean, tiled, on still water -- the same surface that is drawn there, so bodies float on the open sea too. On a [PhysXFlowingWater3D] it is the ground plus the water's depth.
+				On a [PhysXWaterSurface3D] it is the ripple and ocean layers plus its [member PhysXWaterSurface3D.water_level] and any [PhysXWaterWake3D] wakes there; past the simulated square (with a [member PhysXWaterSurface3D.render_extent]) the FFT ocean, tiled, on still water -- the same surface that is drawn there, so bodies float on the open sea too. While nothing samples it, its heights are read back less often (see [member PhysXWaterSurface3D.idle_readback_interval]), so the first sample after a second without any can be older: sample it every tick where the exact height matters. On a [PhysXFlowingWater3D] it is the ground plus the water's depth.
 			</description>
 		</method>
 		<method name="sample_height_excluding_wake" qualifiers="const">

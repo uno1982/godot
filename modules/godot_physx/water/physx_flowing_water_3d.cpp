@@ -930,7 +930,7 @@ void PhysXFlowingWater3D::_build_wind() {
 	wind_solver.configure(s);
 	wind_solver.set_foam_settings(false, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
 	wind_solver.set_rest_threshold(1.0f);
-	wind_solver.set_ocean_readback(false); // only drawn
+	wind_solver.set_height_readback(true, false); // the waves are only drawn
 }
 
 void PhysXFlowingWater3D::_step_wind(double p_delta) {

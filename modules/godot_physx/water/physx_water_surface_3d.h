@@ -93,6 +93,10 @@ public:
 	StepMode get_step_mode() const { return step_mode; }
 	void set_ripple_rest_threshold(float p_threshold);
 	float get_ripple_rest_threshold() const { return ripple_rest_threshold; }
+	void set_readback_interval(int p_steps);
+	int get_readback_interval() const { return readback_interval; }
+	void set_idle_readback_interval(int p_steps);
+	int get_idle_readback_interval() const { return idle_readback_interval; }
 	bool is_ripple_resting() const { return solver.is_ripple_resting(); }
 
 	void set_domain_size(Vector2 p_size);
@@ -262,6 +266,8 @@ private:
 	WaterSolver solver;
 	StepMode step_mode = STEP_MODE_PER_TICK;
 	float ripple_rest_threshold = 0.0f;
+	int readback_interval = 1;
+	int idle_readback_interval = 8; // 0 = none
 	bool water_time_dirty = false; // per-frame mode: water_time advanced since the material last got it
 	// NOT cached from immediately after configure() -- configure() dispatches
 	// asynchronously (a render-thread post, see water_solver.h), so
@@ -363,6 +369,14 @@ private:
 	Vector<float> cached_ocean_dz;
 	int cached_ocean_n = 0;
 	Vector2 cached_ocean_domain;
+	// Heights are read back every readback_interval steps while something samples them, and every idle_readback_interval
+	// while nothing does (a lone sample, such as a projectile's splash, is then at most that much older).
+	static constexpr double SAMPLED_FOR = 1.0; // s of water after the last sample
+	static constexpr int REST_READBACK_STEPS = 8; // of the ripples, with no idle readback, until they rest
+	mutable SafeFlag heights_sampled;
+	double last_sampled_time = 0.0; // in water_time
+	int steps_since_readback = 0;
+	int steps_since_ripple_readback = 0;
 	// The readback before the cached one, and when each was read: sample_vertical_speed().
 	double cached_ripple_time = 0.0;
 	double cached_ocean_time = 0.0;
@@ -398,6 +412,7 @@ private:
 	void _bind_textures();
 	void _refresh_cpu_cache();
 	void _update(double p_delta); // one physics tick
+	void _update_readback();
 	void _frame_update(); // per-frame mode: the frame's ticks in one step
 	void _after_step();
 	// p_repeat: wrap around instead of clamping at the edge (the FFT ocean is

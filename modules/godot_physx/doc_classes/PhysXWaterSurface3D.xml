@@ -145,6 +145,11 @@
 		<member name="grid_resolution" type="int" setter="set_grid_resolution" getter="get_grid_resolution" default="96">
 			Cell count per side of the local ripple layer's grid. Not required to be a power of two, unlike [member ocean_grid_resolution].
 		</member>
+		<member name="idle_readback_interval" type="int" setter="set_idle_readback_interval" getter="get_idle_readback_interval" default="8">
+			How many steps apart the water's heights are copied back from the GPU while nothing samples them, which is once a second has passed since the last [method PhysXWaterBody3D.sample_height] (or another height query, from a [PhysXBuoyancy3D] or a script). The first sample after that can be this much older; the heights are current again a few steps later. [code]1[/code] keeps them current for scripts that only sample now and then.
+			[code]0[/code] turns the idle readback off, for water that is only scenery: the first sample after a pause then returns the heights from before the pause, however long ago that was. (With a [member ripple_rest_threshold], the ripples are still read back now and then until they rest.)
+			A step is a physics tick, or a rendered frame with [constant STEP_MODE_PER_FRAME]. See also [member readback_interval].
+		</member>
 		<member name="normal_mode" type="int" setter="set_normal_mode" getter="get_normal_mode" enum="PhysXWaterSurface3D.NormalMode" default="0">
 			How the surface's normals and whitecap foam are computed, set on the material through its [code]per_pixel_normals[/code] uniform. [constant NORMAL_MODE_PER_PIXEL] uses the exact slopes and displacement derivatives the ocean FFT also produces ([code]ocean_deriv_tex[/code]), so crests shade smoothly and foam follows the folds at any mesh density -- the realistic choice. [constant NORMAL_MODE_PER_VERTEX] takes finite differences of the displaced mesh, so the shading follows the mesh -- softer, faceted at a coarse [member ocean_grid_resolution], for a stylized look.
 		</member>
@@ -156,6 +161,10 @@
 		</member>
 		<member name="open_sea_beyond" type="bool" setter="set_open_sea_beyond" getter="get_open_sea_beyond" default="false">
 			With a [member render_extent] past the simulated square: if [code]true[/code], the sea out there is open, deep water (full waves, never dry) instead of the square's edge carried outward. Use it when the square follows the camera or player over a coastline: without it, the far sea takes the edge's seabed -- flat, raised to the ground height, with the shore's wet-sand and foam patterns, and [method PhysXWaterBody3D.sample_height] calling it dry.
+		</member>
+		<member name="readback_interval" type="int" setter="set_readback_interval" getter="get_readback_interval" default="1">
+			How many steps apart the water's heights are copied back from the GPU while something samples them, such as a floating body. Above [code]1[/code] the readback costs less, but the heights only change every that many steps and are that much older, so floating bodies follow choppy waves less smoothly: a boat rides about as smoothly at [code]2[/code] as at [code]1[/code], and clearly rougher at [code]8[/code]. What is drawn doesn't change.
+			A step is a physics tick, or a rendered frame with [constant STEP_MODE_PER_FRAME]. See also [member idle_readback_interval].
 		</member>
 		<member name="render_extent" type="float" setter="set_render_extent" getter="get_render_extent" default="0.0">
 			Side length in meters of the rendered surface, centered on the simulation, for open water that runs to the horizon. Past the simulated square the FFT ocean tiles seamlessly (it's periodic), the ripples settle to still water, and the seabed/shoreline values at the square's edge carry on outward; vertex spacing grows with distance, so a few hundred meters costs only a few hundred extra vertices per side. [code]0[/code] (or anything up to [member ocean_domain_size]) renders just the simulated square -- keep it that way for walled water. Ignored with a [member surface_mesh]. Custom materials need to sample the ocean textures with repeat to match (the built-in one does).

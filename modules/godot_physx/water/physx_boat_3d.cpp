@@ -59,6 +59,8 @@ void PhysXBoat3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_hull_linear_drag"), &PhysXBoat3D::get_hull_linear_drag);
 	ClassDB::bind_method(D_METHOD("set_angular_damping", "damping"), &PhysXBoat3D::set_angular_damping);
 	ClassDB::bind_method(D_METHOD("get_angular_damping"), &PhysXBoat3D::get_angular_damping);
+	ClassDB::bind_method(D_METHOD("set_follow_current", "enabled"), &PhysXBoat3D::set_follow_current);
+	ClassDB::bind_method(D_METHOD("is_following_current"), &PhysXBoat3D::is_following_current);
 	ClassDB::bind_method(D_METHOD("get_forward_speed"), &PhysXBoat3D::get_forward_speed);
 	ClassDB::bind_method(D_METHOD("get_applied_thrust"), &PhysXBoat3D::get_applied_thrust);
 
@@ -76,6 +78,7 @@ void PhysXBoat3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "hull_drag"), "set_hull_drag", "get_hull_drag");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "hull_linear_drag"), "set_hull_linear_drag", "get_hull_linear_drag");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "angular_damping"), "set_angular_damping", "get_angular_damping");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "follow_current"), "set_follow_current", "is_following_current");
 }
 
 RigidBody3D *PhysXBoat3D::get_body() const {
@@ -115,6 +118,9 @@ void PhysXBoat3D::_physics_step() {
 	const Basis basis = xf.basis.orthonormalized();
 	const Vector3 lin = body->get_linear_velocity();
 	const Vector3 ang = body->get_angular_velocity();
+	auto current_at = [&](const Vector3 &p_offset) {
+		return follow_current ? buoyancy->get_water_velocity(xf.origin + p_offset) : Vector3();
+	};
 
 	// Propeller (and the leg it hangs from), turned by the steering.
 	const float steer = -steering * max_steer_angle; // +steering turns left (as VehicleBody3D)
@@ -134,7 +140,7 @@ void PhysXBoat3D::_physics_step() {
 		const Vector3 up = basis.get_column(1);
 		Vector3 normal = up.cross(leg_dir);
 		normal = normal.normalized();
-		const Vector3 v_prop = lin + ang.cross(prop_offset);
+		const Vector3 v_prop = lin + ang.cross(prop_offset) - current_at(prop_offset);
 		const Vector3 flow = -(v_prop - up * v_prop.dot(up)) - leg_dir * (propeller_wash_speed * MAX(throttle, 0.0f));
 		const float across = flow.dot(normal);
 		body->apply_force(normal * (rudder_strength * flow.length() * across * prop_in_water), prop_offset);
@@ -156,7 +162,7 @@ void PhysXBoat3D::_physics_step() {
 		const float ends[2] = { bow, stern };
 		for (int e = 0; e < 2; e++) {
 			const Vector3 end_offset = basis.xform(Vector3(0.0f, 0.0f, ends[e]));
-			Vector3 v_local = basis.xform_inv(lin + ang.cross(end_offset));
+			Vector3 v_local = basis.xform_inv(lin + ang.cross(end_offset) - current_at(end_offset));
 			// Vertically, only the hull heaving and pitching: its forward speed
 			// seen through a bow-up hull's frame read as both ends sinking, and
 			// the drag pushing them up lifted the bow (further ahead of the
@@ -170,7 +176,7 @@ void PhysXBoat3D::_physics_step() {
 			}
 			body->apply_force(basis.xform(drag_local) * in_water, end_offset);
 		}
-		const Vector3 v_local = basis.xform_inv(lin);
+		const Vector3 v_local = basis.xform_inv(lin - current_at(Vector3()));
 		const float along = -(hull_linear_drag.z * v_local.z + hull_drag.z * v_local.z * Math::abs(v_local.z));
 		body->apply_central_force(basis.get_column(2) * along * in_water);
 		const Vector3 w_local = basis.xform_inv(ang);

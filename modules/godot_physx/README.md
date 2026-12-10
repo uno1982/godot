@@ -1580,7 +1580,10 @@ still rebuilds the surface.
 `sample_height(position)` returns the same combined surface height on the CPU,
 for buoyancy scripts. Over dry cells (outside a `surface_mesh` footprint, or
 where the seabed is above the water) it returns `-INF` and `is_wet()` is false,
-so floaters on dry land don't float. Call `submit_sphere()` once per physics tick per floating
+so floaters on dry land don't float. The heights are read back from the GPU every
+physics tick while something samples them, and every eighth while nothing does
+(`readback_interval`, `idle_readback_interval`; 0 for the idle one reads nothing back
+for water that is only scenery). Call `submit_sphere()` once per physics tick per floating
 body so it actually pushes the water (`ripple_amplitude` scales the wake), or
 `submit_impulse()` for one-off splashes.
 
@@ -1724,7 +1727,7 @@ so they work with whichever physics engine is selected, Jolt included.
   `PhysXBoat3D` or `PhysXWaterWake3D`) gets six points on its bottom. A body that
   is a single ball, capsule or cylinder is pushed on its lowest side instead, by
   its shape's own volume, so balls, logs and barrels float as deep as real ones
-  however they roll. It reads the
+  however they roll. `draft` sets how deep it sits whatever its mass. It reads the
   water with `sample_height()`, refreshed every physics tick, waves and other
   bodies' wakes included.
 - **`PhysXBoat3D`** drives it: thrust from a propeller at `propeller_position`
@@ -1733,6 +1736,8 @@ so they work with whichever physics engine is selected, Jolt included.
   course), and hull drag in the boat's frame — low along the keel, high
   sideways and vertically, at the bow and stern so the hull's length resists
   turning and pitching. `hull_drag.z` with `max_thrust` sets the top speed.
+  With `follow_current` on, a river carries it and it has to steer against the
+  current; off (the default), it handles in a river as on still water.
 - **`PhysXWaterWake3D`** leaves a wake: a small GPU ripple grid that slides
   with the boat (fixed to the water, so the wake stays where it was made) and
   that the hull pushes down, plus foam — two bands peeling off the hull's
@@ -1756,6 +1761,10 @@ The wake and the spray take the propeller's thrust from a `PhysXBoat3D` beside
 them, or from a script (`propeller_thrust`, 0 to 1) for a body driven another way.
 With a `hull_length` set by hand, `hull_offset` moves the wake's hull for a body
 that isn't centered on it.
+
+For water of your own (an ocean another shader draws, or the sea with a whirlpool
+in it), extend `PhysXWaterBody3D` in a script: its `_sample_height()`, and
+`_sample_velocity()` for a current, are what bodies float on.
 
 The demo boat is `demo/common/boat/boat.tscn`, in the beach, ocean storm and
 flowing water demos.
@@ -1855,12 +1864,9 @@ For deterministic lockstep multiplayer, use the Jolt backend.
 - **Flowing water (`PhysXFlowingWater3D`)** is experimental. What floats on it
   makes ripples but doesn't hold the water back or push it aside: logs can't dam
   a river (static bodies and raised ground do). Floaters ride its surface, not
-  the ripples, boat wakes or wind waves drawn on it. `PhysXBoat3D`'s motor and
-  hull drag don't take the current into account (`PhysXBuoyancy3D`'s drag does).
-  The grid doesn't follow the camera, and the water ends at its edge.
-- **`PhysXWaterSurface3D`** has one flat water level and no currents
-  ([#5](https://github.com/uno1982/godot/issues/5)): use `PhysXFlowingWater3D`
-  for rivers.
+  the ripples, boat wakes or wind waves drawn on it. The grid doesn't follow the camera, and the water ends at its edge.
+- **`PhysXWaterSurface3D`** has one flat water level and no currents: use
+  `PhysXFlowingWater3D` for rivers.
 - **Vehicles** (`PhysXVehicle3D`, `PhysXMotorcycle3D`, `PhysXTank3D`) aren't
   detected by `Area3D`, and they don't dent or break
   ([#26](https://github.com/uno1982/godot/issues/26)).

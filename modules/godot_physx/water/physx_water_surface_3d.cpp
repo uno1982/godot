@@ -639,6 +639,10 @@ void PhysXWaterSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_step_mode"), &PhysXWaterSurface3D::get_step_mode);
 	ClassDB::bind_method(D_METHOD("set_ripple_rest_threshold", "threshold"), &PhysXWaterSurface3D::set_ripple_rest_threshold);
 	ClassDB::bind_method(D_METHOD("get_ripple_rest_threshold"), &PhysXWaterSurface3D::get_ripple_rest_threshold);
+	ClassDB::bind_method(D_METHOD("set_readback_interval", "steps"), &PhysXWaterSurface3D::set_readback_interval);
+	ClassDB::bind_method(D_METHOD("get_readback_interval"), &PhysXWaterSurface3D::get_readback_interval);
+	ClassDB::bind_method(D_METHOD("set_idle_readback_interval", "steps"), &PhysXWaterSurface3D::set_idle_readback_interval);
+	ClassDB::bind_method(D_METHOD("get_idle_readback_interval"), &PhysXWaterSurface3D::get_idle_readback_interval);
 	ClassDB::bind_method(D_METHOD("is_ripple_resting"), &PhysXWaterSurface3D::is_ripple_resting);
 	BIND_ENUM_CONSTANT(STEP_MODE_PER_TICK);
 	BIND_ENUM_CONSTANT(STEP_MODE_PER_FRAME);
@@ -652,6 +656,8 @@ void PhysXWaterSurface3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ripple_amplitude", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_ripple_amplitude", "get_ripple_amplitude");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "step_mode", PROPERTY_HINT_ENUM, "Per Tick,Per Frame"), "set_step_mode", "get_step_mode");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ripple_rest_threshold", PROPERTY_HINT_RANGE, "0,0.05,0.0001,or_greater,suffix:m"), "set_ripple_rest_threshold", "get_ripple_rest_threshold");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "readback_interval", PROPERTY_HINT_RANGE, "1,16,1,or_greater"), "set_readback_interval", "get_readback_interval");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "idle_readback_interval", PROPERTY_HINT_RANGE, "0,60,1,or_greater"), "set_idle_readback_interval", "get_idle_readback_interval");
 
 	ADD_GROUP("Seabed", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "seabed_from_floor"), "set_seabed_from_floor", "get_seabed_from_floor");
@@ -701,6 +707,14 @@ void PhysXWaterSurface3D::set_step_mode(StepMode p_mode) {
 void PhysXWaterSurface3D::set_ripple_rest_threshold(float p_threshold) {
 	ripple_rest_threshold = MAX(p_threshold, 0.0f);
 	solver.set_rest_threshold(ripple_rest_threshold);
+}
+
+void PhysXWaterSurface3D::set_readback_interval(int p_steps) {
+	readback_interval = MAX(p_steps, 1);
+}
+
+void PhysXWaterSurface3D::set_idle_readback_interval(int p_steps) {
+	idle_readback_interval = MAX(p_steps, 0);
 }
 
 void PhysXWaterSurface3D::set_domain_size(Vector2 p_size) {
@@ -1271,6 +1285,7 @@ void PhysXWaterSurface3D::_update(double p_delta) {
 		_refresh_cpu_cache();
 		return;
 	}
+	_update_readback();
 	solver.step(p_delta); // no-ops internally until solver.is_available() (see water_solver.cpp)
 	_after_step();
 }
@@ -1285,8 +1300,29 @@ void PhysXWaterSurface3D::_frame_update() {
 	if (!solver.has_queued_ticks()) {
 		return; // no physics tick since the last frame: nothing moved
 	}
+	_update_readback();
 	solver.flush_ticks();
 	_after_step();
+}
+
+void PhysXWaterSurface3D::_update_readback() {
+	if (heights_sampled.is_set()) {
+		heights_sampled.clear();
+		last_sampled_time = water_time;
+	}
+	steps_since_readback++;
+	steps_since_ripple_readback++;
+	const int interval = water_time - last_sampled_time < SAMPLED_FOR ? readback_interval : idle_readback_interval;
+	const bool read = interval > 0 && steps_since_readback >= interval;
+	if (read) {
+		steps_since_readback = 0;
+	}
+	// The ripples can only rest once they were read back calm.
+	const bool read_ripples = read || (interval == 0 && ripple_rest_threshold > 0.0f && steps_since_ripple_readback >= REST_READBACK_STEPS);
+	if (read_ripples) {
+		steps_since_ripple_readback = 0;
+	}
+	solver.set_height_readback(read_ripples, read);
 }
 
 void PhysXWaterSurface3D::_after_step() {
@@ -1465,6 +1501,7 @@ float PhysXWaterSurface3D::_ocean_height_at(const Vector<float> &p_height, const
 }
 
 float PhysXWaterSurface3D::sample_vertical_speed(Vector3 p_world_pos) const {
+	heights_sampled.set();
 	if (!is_wet(p_world_pos)) {
 		return 0.0f;
 	}
@@ -1516,6 +1553,7 @@ void PhysXWaterSurface3D::set_wake_slot(int p_slot, const Ref<Texture2D> &p_heig
 }
 
 float PhysXWaterSurface3D::sample_height_excluding_wake(Vector3 p_world_pos, ObjectID p_wake) const {
+	heights_sampled.set();
 	if (!is_wet(p_world_pos)) {
 		return -Math::INF;
 	}

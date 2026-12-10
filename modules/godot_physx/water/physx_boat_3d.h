@@ -63,6 +63,8 @@ class PhysXBoat3D : public Node3D {
 	Vector3 hull_linear_drag = Vector3(60.0f, 200.0f, 8.0f); // N per m/s, same axes
 	Vector3 angular_damping = Vector3(300.0f, 500.0f, 150.0f); // N*m per rad/s: x pitch, y yaw, z roll
 
+	bool follow_current = false;
+
 	ObjectID buoyancy_id;
 	float applied_thrust = 0.0f;
 
@@ -98,6 +100,10 @@ public:
 	Vector3 get_hull_linear_drag() const { return hull_linear_drag; }
 	void set_angular_damping(const Vector3 &p_damping) { angular_damping = p_damping.max(Vector3()); }
 	Vector3 get_angular_damping() const { return angular_damping; }
+
+	// The water's current carries the boat and turns it: the hull's drag and the leg work on its speed through the water.
+	void set_follow_current(bool p_enabled) { follow_current = p_enabled; }
+	bool is_following_current() const { return follow_current; }
 
 	// Speed along the keel (m/s, negative going astern) and the propeller's
 	// thrust this tick (N; 0 while it's out of the water).

@@ -178,6 +178,7 @@ public:
 	double ripple_cache_time = 0.0; // the simulation clock at the step each cache was read from
 	double ocean_cache_time = 0.0;
 	SafeFlag height_ready;
+	SafeFlag skip_ocean_readback; // see WaterSolver::set_ocean_readback
 
 	// Ripple rest (WaterSolver::set_rest_threshold): consecutive ripple readbacks, all taken after the last step that
 	// had a body or an impulse, whose peak |height - water_level| stayed below the threshold. Written on the render
@@ -376,6 +377,9 @@ public:
 	void set_rest_threshold(float p_threshold) { rest_threshold = MAX(p_threshold, 0.0f); }
 	float get_rest_threshold() const { return rest_threshold; }
 	bool is_ripple_resting() const { return ripple_resting; }
+	// Off: the ocean layer's heights stay on the GPU, for water that only draws its waves (sampling it on the CPU then
+	// gives it flat). On by default.
+	void set_ocean_readback(bool p_enabled);
 	static constexpr uint32_t REST_QUIET_READBACKS = 4;
 	static constexpr int MAX_QUEUED_TICKS = 32; // a frame that long flushes early (keeps the payload bounded)
 

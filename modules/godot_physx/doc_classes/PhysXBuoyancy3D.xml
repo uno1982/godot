@@ -5,7 +5,7 @@
 	</brief_description>
 	<description>
 		Add as a child of a [RigidBody3D] and set [member water_surface_path]. Sample points on the hull each carry a share of the hull's footprint ([member hull_area]): the water pushes each one up by the weight of the water it displaces (density x gravity x area x depth, up to [member hull_height]), so the body settles at its real draft for its mass, pitches and rolls with the waves, and rights itself from the spread of the points. Submerged points drag against the water, and the body disturbs the water's ripple layer, more as it moves.
-		With no [member sample_points], [member hull_area] or [member hull_height] set, they come from the bounds of the body's [CollisionShape3D] children: six points on the bottom (three along the longer side, two across), three quarters of the bounding footprint, and its height.
+		With no [member sample_points], [member hull_area] or [member hull_height] set, they come from the bounds of the body's [CollisionShape3D] children: three quarters of the bounding footprint, its height, and points in the middle of eight blocks that fill the bounds (twelve when it's much longer than wide). The water pushes each block from whichever side of it is lowest, so a crate floats on its side or upside down as it does upright. A body whose only shape is a sphere, a capsule or a cylinder at least as long as it is wide may roll, so its points are along its axis instead: it floats as high however it's turned. The volume it holds back is the shape's own, so it sinks to the draft a real one of its mass would. Next to a [PhysXBoat3D] or a [PhysXWaterWake3D] the body is a boat's hull, which has to right itself: it gets six points on the bottom (three along the longer side, two across).
 		It only applies [RigidBody3D] forces, so it works with whichever physics engine is selected, not just PhysX. For a powered boat, add a [PhysXBoat3D] next to it, and a [PhysXWaterWake3D] for its wake: the body floats on the water without its own wake (other bodies ride it).
 	</description>
 	<tutorials>
@@ -20,7 +20,7 @@
 		<method name="get_point_depths" qualifiers="const">
 			<return type="PackedFloat32Array" />
 			<description>
-				Each sample point's depth below the water surface this physics tick (m); [code]0[/code] or less is above it, [code]-INF[/code] where there is no water.
+				Each sample point's depth below the water surface this physics tick (m), for generated points inside the body that of the lowest side of its share; [code]0[/code] or less is above it, [code]-INF[/code] where there is no water.
 			</description>
 		</method>
 		<method name="get_submerged_fraction" qualifiers="const">
@@ -45,7 +45,7 @@
 			Push the water's ripple layer where the body floats, more as it moves.
 		</member>
 		<member name="hull_area" type="float" setter="set_hull_area" getter="get_hull_area" default="0.0">
-			The hull's footprint on the water (m²), shared between the sample points. With the body's mass it sets the draft: a body floats when [code]water_density * hull_area * depth[/code] equals its mass. [code]0[/code] uses three quarters of the collision shapes' bounding footprint.
+			The hull's footprint on the water (m²), shared between the sample points. With the body's mass it sets the draft: a body floats when [code]water_density * hull_area * depth[/code] equals its mass. [code]0[/code] uses three quarters of the collision shapes' bounding footprint (for a single ball, capsule or cylinder, what gives the shape's own volume, and its round underside is taken into account: a light one sinks deeper than [code]mass / (water_density * hull_area)[/code]).
 		</member>
 		<member name="hull_height" type="float" setter="set_hull_height" getter="get_hull_height" default="0.0">
 			How deep (m) the hull can sink before the push stops growing -- the depth at which it is fully under. [code]0[/code] uses the collision shapes' bounding height.
@@ -63,7 +63,7 @@
 			Disturbance strength when the body is still ([code]0..1[/code]) -- a small, steady dimple; it ramps up to full strength at [member ripple_reference_speed].
 		</member>
 		<member name="sample_points" type="PackedVector3Array" setter="set_sample_points" getter="get_sample_points" default="PackedVector3Array()">
-			Points on the hull, in the body's space, where the water pushes. Empty generates six on the bottom of the collision shapes' bounds. More points follow the waves more closely; their spread sets how stiffly the body resists pitching and rolling.
+			Points on the hull, in the body's space, where the water pushes. Empty generates them from the collision shapes: inside the body, so that it floats whichever way it's turned, or on the bottom of a boat's hull (see the description). Points set here turn with the body: one that may roll or flip needs them all round. More points follow the waves more closely; their spread sets how stiffly the body resists pitching and rolling.
 		</member>
 		<member name="water_density" type="float" setter="set_water_density" getter="get_water_density" default="1000.0">
 			Density of the water (kg/m³). [code]1000[/code] for fresh water, about [code]1025[/code] for sea water.

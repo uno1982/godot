@@ -397,7 +397,7 @@ void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 			const Vector3 dcentre = get_global_transform().origin;
 			LocalVector<AutoCand> acands;
 			for (int h = 0; h < hits; h++) {
-				Node3D *n = Object::cast_to<Node3D>(res[h].collider);
+				Node3D *n = Object::cast_to<Node3D>(res[h].get_collider());
 				if (n == nullptr) {
 					continue;
 				}

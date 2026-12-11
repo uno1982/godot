@@ -498,7 +498,6 @@ bool GodotPhysXDirectSpaceState3D::intersect_ray(const PS3DT::RayParameters &p_p
 	r_result.normal = b.distance <= 0.0f ? Vector3() : to_godot(b.normal);
 	r_result.rid = o.rid;
 	r_result.collider_id = o.instance_id;
-	r_result.collider = r_result.collider_id.is_valid() ? ObjectDB::get_instance(r_result.collider_id) : nullptr;
 	r_result.shape = shape_index_of(b.shape);
 	r_result.face_index = (b.faceIndex == 0xFFFFFFFF) ? -1 : (int)b.faceIndex;
 	if (r_result.face_index >= 0 && b.shape && b.shape->getGeometry().getType() == PxGeometryType::eTRIANGLEMESH) {
@@ -538,7 +537,6 @@ int GodotPhysXDirectSpaceState3D::intersect_point(const PS3DT::PointParameters &
 		}
 		r_results[count].rid = o.rid;
 		r_results[count].collider_id = o.instance_id;
-		r_results[count].collider = r_results[count].collider_id.is_valid() ? ObjectDB::get_instance(r_results[count].collider_id) : nullptr;
 		r_results[count].shape = shape_index_of(buf.getTouch(i).shape);
 		count++;
 	}
@@ -574,7 +572,6 @@ int GodotPhysXDirectSpaceState3D::intersect_shape(const PS3DT::ShapeParameters &
 		}
 		r_results[count].rid = o.rid;
 		r_results[count].collider_id = o.instance_id;
-		r_results[count].collider = r_results[count].collider_id.is_valid() ? ObjectDB::get_instance(r_results[count].collider_id) : nullptr;
 		r_results[count].shape = shape_index_of(buf.getTouch(i).shape);
 		count++;
 	}

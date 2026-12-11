@@ -60,6 +60,7 @@
 
 #ifdef TOOLS_ENABLED
 #include "editor/scene/3d/node_3d_editor_plugin.h"
+#include "editor/scene/3d/node_3d_editor_viewport.h"
 #endif
 
 #include <array>
@@ -1391,9 +1392,9 @@ Color PhysXSkyAtmosphere3D::get_sun_transmittance(const Vector3 &p_to_sun, float
 		const double d_mie = Math::exp(-alt / mie_scale_height);
 		const double d_ozone = alt < 25.0 ? CLAMP(alt / 15.0 - 2.0 / 3.0, 0.0, 1.0) : CLAMP(-alt / 15.0 + 8.0 / 3.0, 0.0, 1.0);
 		for (int k = 0; k < 3; k++) {
-			const double ray = rayleigh_color.components[k] * rayleigh_scale;
-			const double mie = mie_color.components[k] * mie_scale + mie_absorption_color.components[k] * mie_absorption_scale;
-			const double ozone = ozone_color.components[k] * ozone_scale;
+			const double ray = rayleigh_color[k] * rayleigh_scale;
+			const double mie = mie_color[k] * mie_scale + mie_absorption_color[k] * mie_absorption_scale;
+			const double ozone = ozone_color[k] * ozone_scale;
 			depth[k] += (d_ray * ray + d_mie * mie + d_ozone * ozone) * dt;
 		}
 	}

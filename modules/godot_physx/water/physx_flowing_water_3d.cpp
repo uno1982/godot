@@ -609,7 +609,7 @@ void PhysXFlowingWater3D::_sample_collision(float *r_bed) const {
 	const float origin_y = (float)get_global_position().y;
 	PhysicsDirectSpaceState3D *space = get_world_3d().is_valid() ? get_world_3d()->get_direct_space_state() : nullptr;
 	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
-	PhysicsDirectSpaceState3D::RayParameters ray;
+	PS3DT::RayParameters ray;
 	ray.collision_mask = terrain_collision_mask;
 	ray.hit_back_faces = false;
 	const real_t size = n * cell_size;
@@ -622,10 +622,10 @@ void PhysXFlowingWater3D::_sample_collision(float *r_bed) const {
 				const real_t wz = grid_center.y - size * 0.5 + (z + 0.5) * cell_size;
 				ray.from = Vector3(wx, origin_y + TERRAIN_RAY_REACH, wz);
 				ray.to = Vector3(wx, origin_y - TERRAIN_RAY_REACH, wz);
-				PhysicsDirectSpaceState3D::RayResult hit;
+				PS3DT::RayResult hit;
 				// A moving body in the way is left out (for the rest of the grid too) and the ray cast again.
 				for (int tries = 0; tries < 8 && space->intersect_ray(ray, hit); tries++) {
-					if (ps->body_get_mode(hit.rid) == PhysicsServer3D::BODY_MODE_STATIC) {
+					if (ps->body_get_mode(hit.rid) == PS3DE::BODY_MODE_STATIC) {
 						height = (float)hit.position.y;
 						ground_hits++;
 						break;

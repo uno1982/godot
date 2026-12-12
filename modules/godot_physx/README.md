@@ -11,6 +11,12 @@ hardware, and the room that a built-in backend leaves for GPU particle,
 destruction and fluid effects that have no representation in the stock physics
 interface. On the CPU alone, Jolt is the better choice.
 
+## Godot version
+
+This branch is the module on **Godot 4.8** (rebased onto `4.8-stable`). For
+Godot 4.7 use the `physx5-4.7` branch, here and in the example project; it gets
+fixes only.
+
 ## Example project and tests
 
 Scenes and a regression-test suite for the module live in a separate Godot
@@ -19,7 +25,8 @@ project: [godot-physx-example](https://github.com/uno1982/godot-physx-example).
 `demo/common/boat/boat.tscn`) are relative to that repository. Its `test/`
 directory holds per-feature tests that run against a custom build: `test/cpu/`
 headless, `test/gpu/` and `test/flow/` in a window (they need the renderer). See
-the project's README for the run instructions.
+the project's README for the run instructions. Its `master` branch goes with
+this one; its `physx5-4.7` branch with Godot 4.7.
 
 ## Building
 
@@ -32,6 +39,9 @@ stock Godot build is unaffected.
 On top of everything a normal Godot Windows editor build needs (Python, SCons,
 Visual Studio with the C++ workload and Windows SDK, the D3D12 Agility SDK):
 
+- **Python's `zstandard` package** — Godot 4.8's build needs it:
+  `python -m pip install zstandard`, with the Python SCons runs on (Linux too:
+  `python3 -m pip install --user zstandard`).
 - **CMake** and **git** — the PhysX SDK builds with its own CMake.
 - **CUDA Toolkit** — only for a GPU build (`--gpu`); built and tested against
   12.8. On Windows: `winget install Nvidia.CUDA --version 12.8` (installs to
@@ -229,7 +239,7 @@ official templates for this build, and the custom path is what replaces them.
 
 Alternatively, install them as this version's templates: copy them into the
 editor's export templates folder (**Editor → Manage Export Templates → Open
-Folder**, then the `<version>` folder, e.g. `4.7.3.rc`; create it if missing) named
+Folder**, then the `<version>` folder, e.g. `4.8.stable`; create it if missing) named
 `windows_release_x86_64.exe` / `windows_debug_x86_64.exe` (Linux:
 `linux_release.x86_64` / `linux_debug.x86_64`), **with the module's libraries
 next to them**. Presets then need no custom path.

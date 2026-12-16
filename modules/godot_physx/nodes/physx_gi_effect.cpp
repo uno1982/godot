@@ -3057,10 +3057,14 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 	}
 
 	RID reflections = v.reflect_accum[v.current]; // what the resolve reads: the accumulated reflections, filtered
-	{
+	// Not while Godot draws the reflections (mode 0): the resolve reads none, and what was accumulated before is too old
+	// to build on once they're back.
+	if (s.reflection_mode == 0) {
+		v.have_reflect_history = false;
+	} else {
 		int32_t reflect_params[4] = { v.reflect_size.x, v.reflect_size.y, 0, 0 };
 		_dispatch(rd, PASS_REFLECT, { sampled(0, nearest_sampler, depth), sampled(1, nearest_sampler, normal), sampled(2, linear_sampler, color), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, v.reflect_trace), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, primitive_buffer), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 5, node_buffer), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 6, cache_keys), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, cache_cells), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 10, geometry_buffer), sampled(11, linear_sampler, sky_map), sampled(12, linear_sampler, probe_atlas) }, v.reflect_size, reflect_params, sizeof(reflect_params));
-		reflect_params[2] = v.have_history ? 1 : 0;
+		reflect_params[2] = v.have_history && v.have_reflect_history ? 1 : 0;
 		_dispatch(rd, PASS_REFLECT_TEMPORAL, { sampled(0, nearest_sampler, v.reflect_trace), sampled(1, linear_sampler, v.reflect_accum[prev]), sampled(2, nearest_sampler, v.reflect_depth[prev]), sampled(3, nearest_sampler, depth), sampled(4, nearest_sampler, normal), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 5, v.reflect_accum[v.current]), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 6, v.reflect_depth[v.current]) }, v.reflect_size, reflect_params, sizeof(reflect_params));
 		// Two filter passes, the taps 1 and 2 texels apart, into their own textures (the history stays unfiltered).
 		for (int i = 0; i < 2; i++) {
@@ -3068,6 +3072,7 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 			_dispatch(rd, PASS_REFLECT_FILTER, { sampled(0, nearest_sampler, reflections), sampled(1, nearest_sampler, v.reflect_depth[v.current]), sampled(2, nearest_sampler, normal), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, v.reflect_filtered[i]) }, v.reflect_size, step, sizeof(step));
 			reflections = v.reflect_filtered[i];
 		}
+		v.have_reflect_history = true;
 	}
 
 	int32_t out[4] = { out_size.x, out_size.y, v.reflect_size.x, v.reflect_size.y };

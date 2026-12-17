@@ -234,6 +234,13 @@ vec2 prev_pixel(vec3 v, out float prev_depth) {
 ivec2 frame_pixel(ivec2 px, ivec2 size) {
 	return ivec2((vec2(px) + 0.5) * vec2(f.sizes.xy) / vec2(size));
 }
+
+// Where in a history of this size texel px's surface was, its frame pixel having been at p_prev: its own center, moved
+// as the pixel moved. Not the pixel's place in the history: its center lies half a pixel off the texel's, and read from
+// there every frame, the history creeps that way, the light of one surface onto the next.
+vec2 history_uv(ivec2 px, ivec2 size, ivec2 p_pixel, vec2 p_prev) {
+	return (vec2(px) + 0.5) / vec2(size) + (p_prev - vec2(p_pixel)) / vec2(f.sizes.xy);
+}
 )";
 
 // The collision shapes the rays fall back on (bindings 4 and 5), and the light leaving them; spliced in at @WORLD@ by
@@ -1578,7 +1585,7 @@ void main() {
 		float expected;
 		vec2 pp = prev_pixel(p, expected);
 		if (on_screen(pp)) {
-			vec2 uv = (pp + 0.5) / vec2(f.sizes.xy);
+			vec2 uv = history_uv(px, f.sizes.zw, fp, pp);
 			float was = texture(prev_depth_tex, uv).r;
 			if (abs(was - expected) < 0.05 * expected) {
 				vec4 was_light = texture(prev_accum, uv);
@@ -1909,7 +1916,7 @@ void main() {
 		float expected;
 		vec2 pp = prev_pixel(p, expected);
 		if (on_screen(pp)) {
-			vec2 uv = (pp + 0.5) / vec2(f.sizes.xy);
+			vec2 uv = history_uv(px, pc.size.xy, fp, pp);
 			float was = texture(prev_depth_tex, uv).r;
 			vec4 was_light = texture(prev_accum, uv);
 			if (abs(was - expected) < 0.05 * expected && !any(isnan(was_light))) {

@@ -432,6 +432,16 @@ multiple bounces.
   `MeshInstance3D` or the physics body), or off screen it bounces as its
   albedo color (neutral gray for a `ShaderMaterial`) with no glow. The tags
   are read only by PXTGI: they don't change how the material draws.
+- Glass lets the light through even when it has a collision shape: a body
+  whose meshes are all drawn see-through (alpha transparency, less than half
+  opaque on average, or an add, subtract or multiply blend) and don't glow is
+  left out of the GI. Where the collision is a trimesh made from the drawn
+  mesh, only the triangles on its glass surfaces are, so a door with a glass
+  panel or a wall with its window can be one mesh; with any other shape, give
+  the glass its own body. A glass `ShaderMaterial` needs a `pxtgi_albedo` with a
+  low alpha to say so (Measure Materials tags it as solid), or hide its
+  collision shape. The glass doesn't tint the light, and traced reflections
+  don't show it.
 - A `pxtgi_emission` Color must say how bright the material actually draws.
   It's read as sRGB, like an albedo color; its linear value is the glow's
   strength in the material's own units (nits with physical light units on):

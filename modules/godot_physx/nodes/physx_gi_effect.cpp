@@ -235,6 +235,16 @@ ivec2 frame_pixel(ivec2 px, ivec2 size) {
 	return ivec2((vec2(px) + 0.5) * vec2(f.sizes.xy) / vec2(size));
 }
 
+// A hit fraction rounded to the nearest half float, before it's stored in one: the store itself may round down, and a
+// closed room's 0.9999999 (a weighted mean of ones) then turns into 0.9995, the rest filled in with the sky's light.
+vec4 round_hits(vec4 c) {
+	if (c.a >= 0.25) {
+		float steps = c.a >= 0.5 ? 2048.0 : 4096.0;
+		c.a = floor(c.a * steps + 0.5) / steps;
+	}
+	return c;
+}
+
 // Where in a history of this size texel px's surface was, its frame pixel having been at p_prev: its own center, moved
 // as the pixel moved. Not the pixel's place in the history: its center lies half a pixel off the texel's, and read from
 // there every frame, the history creeps that way, the light of one surface onto the next.
@@ -1666,7 +1676,7 @@ void main() {
 	float v = texelFetch(variance_in, px, 0).r;
 	float z = texelFetch(accum_depth_tex, px, 0).r;
 	if (z <= 0.0) {
-		imageStore(light_out, px, c);
+		imageStore(light_out, px, round_hits(c));
 		imageStore(variance_out, px, vec4(v));
 		return;
 	}
@@ -1705,7 +1715,7 @@ void main() {
 	}
 	vec4 result = weights > 1e-6 ? sum / weights : c;
 	float var = weights > 1e-6 ? var_sum / (weights * weights) : v;
-	imageStore(light_out, px, result);
+	imageStore(light_out, px, round_hits(result));
 	imageStore(variance_out, px, vec4(var));
 }
 )",
@@ -2137,7 +2147,7 @@ void main() {
 			}
 		}
 	}
-	imageStore(reflection_buffer, px, reflection);
+	imageStore(reflection_buffer, px, round_hits(reflection));
 
 	int debug = int(f.misc.w);
 	if (debug == 1) {
@@ -2212,7 +2222,7 @@ void main() {
 			atomicAdd(stats.s[14], 1u);
 		}
 	}
-	imageStore(ambient_buffer, px, vec4(light * f.misc.z, alpha));
+	imageStore(ambient_buffer, px, round_hits(vec4(light * f.misc.z, alpha)));
 }
 )",
 	// PASS_REFLECT_FILTER: one pass of an edge-avoiding a-trous filter over the accumulated reflections (5x5 taps, spaced
@@ -2248,7 +2258,7 @@ void main() {
 	float reach = 16.0 * rough;
 	// Nothing to do for a mirror, nor past the roughness cutoff (no traced reflection there).
 	if (z <= 0.0 || reach < 0.3 || rough > f.reflect.y) {
-		imageStore(light_out, px, c);
+		imageStore(light_out, px, round_hits(c));
 		return;
 	}
 	vec3 pos = view_from_linear(fpc, z, f.proj_info);
@@ -2283,7 +2293,7 @@ void main() {
 			weights += w;
 		}
 	}
-	imageStore(light_out, px, weights > 1e-6 ? sum / weights : c);
+	imageStore(light_out, px, round_hits(weights > 1e-6 ? sum / weights : c));
 }
 )",
 };

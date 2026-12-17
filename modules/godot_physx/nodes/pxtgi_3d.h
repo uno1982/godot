@@ -47,6 +47,7 @@
 // PXTGI3D is in the tree, Godot's own GI step (which would overwrite it) runs a do-nothing shader with the same binding
 // layout instead, and SDFGI is kept to its cheapest settings (it is only the switch that makes surfaces read the
 // buffer). Hidden or gone, Godot's pipelines and the environment's own SDFGI settings are restored.
+class CollisionShape3D;
 class MeshInstance3D;
 
 class PXTGI3D : public Node3D {
@@ -94,6 +95,7 @@ class PXTGI3D : public Node3D {
 		ObjectID shape_resource; // a collision shape's Shape3D when found: another one means finding the shapes again
 		// Hulls and meshes: their type (4, 5), where their geometry starts in the geometry buffer, their local bounds.
 		int geometry_type = 0;
+		uint64_t geometry_key = 0; // its block in geometry_blocks
 		int geometry_a = 0;
 		int geometry_b = 0;
 		AABB local_bounds;
@@ -137,13 +139,15 @@ class PXTGI3D : public Node3D {
 		Vector<float> nodes; // mesh: its tree (8 floats a node; indices relative to the mesh)
 		Vector<float> triangles; // mesh: 12 floats a triangle (three corners, padded)
 		AABB bounds;
+		bool cut = false; // mesh: its body's glass is left out
 	};
-	HashMap<ObjectID, GeometryBlock> geometry_blocks;
+	HashMap<uint64_t, GeometryBlock> geometry_blocks; // by its shape's instance id, or that and the glass left out
 	Vector<float> geometry;
 	uint64_t geometry_version = 0;
-	uint32_t geometry_signature = 0;
+	HashMap<uint64_t, Vector2i> geometry_placed; // where each block is in geometry: ShapeEntry's geometry_a, geometry_b
+	LocalVector<uint64_t> glass_wholes; // the blocks, whole, of the meshes with glass
 
-	const GeometryBlock *_geometry_for(const Ref<Shape3D> &p_shape);
+	const GeometryBlock *_geometry_for(const CollisionShape3D *p_node, uint64_t &r_key, bool p_whole = false);
 	LocalVector<ShapeEntry> shapes;
 	LocalVector<ObjectID> suns; // every DirectionalLight3D: the brightest one drawn on surfaces is the sun, chosen each frame
 	Ref<Environment> environment; // the one whose SDFGI is the switch, given its own settings back on leaving
@@ -167,6 +171,7 @@ class PXTGI3D : public Node3D {
 	// Each tracked shape's and mesh's look (albedo, emission), worked out once and then a slice of them each frame
 	// (all in about a second), so a changed material reaches the GI without a pause.
 	HashMap<ObjectID, Pair<Color, Color>> looks;
+	HashMap<ObjectID, uint32_t> glass_of; // a triangle mesh shape's body's see-through surfaces (glass_signature)
 	LocalVector<ObjectID> look_order;
 	uint32_t look_cursor = 0;
 	HashMap<ObjectID, int> entry_of; // a shape node's index in shapes

@@ -40,6 +40,7 @@
 #include "core/config/project_settings.h"
 #include "core/math/convex_hull.h"
 #include "core/math/geometry_3d.h"
+#include "core/math/triangle_mesh.h"
 #include "core/object/callable_mp.h"
 #include "core/templates/hashfuncs.h"
 #include "scene/3d/camera_3d.h"
@@ -369,6 +370,9 @@ void PXTGI3D::_detach() {
 
 namespace {
 
+// A surface that stops less of the light than this is see-through: the GI's rays pass it.
+constexpr float SEE_THROUGH_OPACITY = 0.5f;
+
 // Textures' average colors, worked out once each (forgotten whenever the GI walks the scene again, so the map
 // doesn't keep growing with textures long gone).
 HashMap<ObjectID, Color> texture_averages;
@@ -527,10 +531,64 @@ const Vector<float> &mesh_surface_areas(const Ref<Mesh> &p_mesh) {
 	return surface_areas.insert(p_mesh->get_instance_id(), areas)->value;
 }
 
+// How much of the light a surface stops: 1 unless it's drawn see-through, then its albedo's alpha (its texture's average
+// included). A "pxtgi_albedo" tag's alpha says it for a material Godot can't read (a ShaderMaterial's glass). Cut-out
+// surfaces (alpha scissor or hash: leaves, fences) count as solid.
+float material_opacity(const Ref<Material> &p_material) {
+	if (p_material.is_null()) {
+		return 1.0f;
+	}
+	const float tag = p_material->has_meta(meta_albedo()) ? Color(p_material->get_meta(meta_albedo())).a : 1.0f;
+	const Ref<BaseMaterial3D> base = p_material;
+	if (base.is_null()) {
+		return tag;
+	}
+	const BaseMaterial3D::BlendMode blend = base->get_blend_mode();
+	if (blend == BaseMaterial3D::BLEND_MODE_ADD || blend == BaseMaterial3D::BLEND_MODE_SUB || blend == BaseMaterial3D::BLEND_MODE_MUL) {
+		return 0.0f; // only changes what is behind it
+	}
+	const BaseMaterial3D::Transparency transparency = base->get_transparency();
+	if (transparency != BaseMaterial3D::TRANSPARENCY_ALPHA && transparency != BaseMaterial3D::TRANSPARENCY_ALPHA_DEPTH_PRE_PASS) {
+		return tag;
+	}
+	float opacity = tag * base->get_albedo().a;
+	const Ref<Texture2D> texture = base->get_texture(BaseMaterial3D::TEXTURE_ALBEDO);
+	if (opacity >= SEE_THROUGH_OPACITY && texture.is_valid()) {
+		opacity *= texture_average(texture).a;
+	}
+	return opacity;
+}
+
+// A mesh's opacity: its surfaces' (material_opacity) averaged by their areas, so a pane in a thin frame is see-through.
+float mesh_opacity(const MeshInstance3D *p_mesh) {
+	const Ref<Mesh> mesh = p_mesh->get_mesh();
+	const int surfaces = mesh.is_valid() ? mesh->get_surface_count() : 0;
+	if (surfaces <= 1) {
+		return material_opacity(surface_material(p_mesh, 0));
+	}
+	LocalVector<float> opacities;
+	bool solid = true;
+	for (int i = 0; i < surfaces; i++) {
+		opacities.push_back(material_opacity(surface_material(p_mesh, i)));
+		solid = solid && opacities[i] >= 1.0f;
+	}
+	if (solid) {
+		return 1.0f; // no need of the areas
+	}
+	const Vector<float> &areas = mesh_surface_areas(mesh);
+	float sum = 0.0f;
+	float area_sum = 0.0f;
+	for (int i = 0; i < surfaces; i++) {
+		sum += opacities[i] * areas[i];
+		area_sum += areas[i];
+	}
+	return area_sum > 0.0f ? sum / area_sum : 1.0f;
+}
+
 // A mesh's albedo (the colors of the surfaces Godot can read the colour of, or that say it with a "pxtgi_albedo"
 // Color in their metadata, averaged by their areas: a wall's thin trim colors it only as much as it covers) and the
 // light it gives off (its brightest surface: a lamp's housing and bulb are often one mesh). A "pxtgi_emission" Color
-// in the MeshInstance3D's own metadata stands for the whole mesh.
+// in the MeshInstance3D's own metadata stands for the whole mesh. The albedo's alpha is the mesh's opacity.
 void mesh_look(MeshInstance3D *p_mesh, Color &r_albedo, Color &r_emission) {
 	r_albedo = Color(0.5, 0.5, 0.5);
 	r_emission = Color(0, 0, 0);
@@ -569,10 +627,10 @@ void mesh_look(MeshInstance3D *p_mesh, Color &r_albedo, Color &r_emission) {
 	}
 	if (area_sum > 0.0f) {
 		r_albedo = albedo_sum / area_sum;
-		r_albedo.a = 1.0f;
 	} else if (have_albedo) {
 		r_albedo = first_albedo; // surfaces with no triangles to measure
 	}
+	r_albedo.a = mesh_opacity(p_mesh);
 	if (p_mesh->has_meta(meta_emission())) {
 		r_emission = Color(p_mesh->get_meta(meta_emission())).srgb_to_linear();
 		r_emission.a = 1.0f;
@@ -638,17 +696,165 @@ bool mesh_has_collision(MeshInstance3D *p_mesh) {
 	return false;
 }
 
+// The visible meshes at p_node and under it (not in another body).
+void collect_meshes(Node *p_node, LocalVector<MeshInstance3D *> &r_meshes) {
+	MeshInstance3D *mesh = Object::cast_to<MeshInstance3D>(p_node);
+	if (mesh != nullptr && mesh->is_visible_in_tree() && mesh->get_mesh().is_valid()) {
+		r_meshes.push_back(mesh);
+	}
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		Node *child = p_node->get_child(i);
+		if (!Object::cast_to<CollisionObject3D>(child)) {
+			collect_meshes(child, r_meshes);
+		}
+	}
+}
+
+// Everything drawn for a body whose mesh (body_mesh) is p_mesh: the meshes under it, and the mesh it sits under, or
+// those beside it in its small group.
+LocalVector<MeshInstance3D *> body_meshes(Node *p_body, MeshInstance3D *p_mesh) {
+	LocalVector<MeshInstance3D *> meshes;
+	collect_meshes(p_body, meshes);
+	Node *parent = p_body->get_parent();
+	if (p_mesh == parent) {
+		if (p_mesh->is_visible_in_tree() && p_mesh->get_mesh().is_valid()) {
+			meshes.push_back(p_mesh);
+		}
+	} else if (p_mesh->get_parent() == parent) {
+		for (int i = 0; i < parent->get_child_count(); i++) {
+			if (Object::cast_to<MeshInstance3D>(parent->get_child(i))) {
+				collect_meshes(parent->get_child(i), meshes);
+			}
+		}
+	}
+	return meshes;
+}
+
+// A see-through surface of a mesh drawn for a body.
+struct GlassSurface {
+	MeshInstance3D *mesh;
+	int surface;
+};
+
+// The see-through surfaces drawn for a body (a door's pane), but not those that glow: their shape is where their light
+// comes from. None for a body whose own tag says it's see-through as a whole.
+LocalVector<GlassSurface> body_glass(Node *p_body) {
+	LocalVector<GlassSurface> glass;
+	MeshInstance3D *mesh = body_mesh(p_body);
+	if (mesh == nullptr || (p_body->has_meta(meta_albedo()) && Color(p_body->get_meta(meta_albedo())).a < SEE_THROUGH_OPACITY)) {
+		return glass;
+	}
+	for (MeshInstance3D *drawn : body_meshes(p_body, mesh)) {
+		if (drawn->has_meta(meta_emission())) {
+			continue;
+		}
+		for (int i = 0; i < drawn->get_mesh()->get_surface_count(); i++) {
+			const Ref<Material> material = surface_material(drawn, i);
+			if (material_opacity(material) < SEE_THROUGH_OPACITY && material_glow(material).get_luminance() <= 0.0f) {
+				glass.push_back({ drawn, i });
+			}
+		}
+	}
+	return glass;
+}
+
+// Which surfaces they are, to tell when one turns solid or clear (0: none).
+uint32_t glass_signature(const LocalVector<GlassSurface> &p_glass) {
+	uint32_t signature = 0;
+	for (const GlassSurface &g : p_glass) {
+		signature = hash_murmur3_one_64(uint64_t(g.mesh->get_instance_id()), signature);
+		signature = hash_murmur3_one_64(uint64_t(g.mesh->get_mesh()->get_instance_id()), signature);
+		signature = hash_murmur3_one_32(g.surface, signature);
+	}
+	return signature;
+}
+
+// Takes out of a collision mesh's triangles (in the frame p_to_shape takes the world to) those lying on glass: where
+// a triangle's middle and a point near each corner are all within a millimeter of a see-through surface. The collision
+// is usually made from the drawn mesh; one much simpler than it (one face across a frame and its pane) stays whole.
+void cut_glass(Vector<Vector3> &r_corners, const LocalVector<GlassSurface> &p_glass, const Transform3D &p_to_shape) {
+	Vector<Vector3> faces;
+	for (const GlassSurface &g : p_glass) {
+		const Ref<Mesh> mesh = g.mesh->get_mesh();
+		if (mesh->surface_get_primitive_type(g.surface) != Mesh::PRIMITIVE_TRIANGLES) {
+			continue;
+		}
+		const Transform3D to_shape = p_to_shape * g.mesh->get_global_transform();
+		const Array arrays = mesh->surface_get_arrays(g.surface);
+		const PackedVector3Array vertices = arrays[Mesh::ARRAY_VERTEX];
+		const PackedInt32Array indices = arrays[Mesh::ARRAY_INDEX];
+		const int count = indices.is_empty() ? vertices.size() : indices.size();
+		for (int i = 0; i + 2 < count; i += 3) {
+			Vector3 v[3];
+			bool valid = true;
+			for (int c = 0; c < 3; c++) {
+				const int at = indices.is_empty() ? i + c : indices[i + c];
+				valid = valid && at >= 0 && at < vertices.size();
+				v[c] = valid ? to_shape.xform(vertices[at]) : Vector3();
+			}
+			if (valid) {
+				faces.push_back(v[0]);
+				faces.push_back(v[1]);
+				faces.push_back(v[2]);
+			}
+		}
+	}
+	if (faces.is_empty()) {
+		return;
+	}
+	Ref<TriangleMesh> glass;
+	glass.instantiate();
+	glass->create(faces);
+	Vector<Vector3> kept;
+	kept.reserve(r_corners.size());
+	for (int i = 0; i + 2 < r_corners.size(); i += 3) {
+		const Vector3 v[3] = { r_corners[i], r_corners[i + 1], r_corners[i + 2] };
+		const Vector3 middle = (v[0] + v[1] + v[2]) / 3.0f;
+		const Vector3 reach = (v[1] - v[0]).cross(v[2] - v[0]).normalized() * 0.001f;
+		bool on_glass = reach != Vector3();
+		for (int c = 0; c < 4 && on_glass; c++) {
+			const Vector3 at = c == 3 ? middle : v[c].lerp(middle, 0.1f);
+			Vector3 point;
+			Vector3 normal;
+			on_glass = glass->intersect_segment(at - reach, at + reach, point, normal);
+		}
+		if (!on_glass) {
+			kept.push_back(v[0]);
+			kept.push_back(v[1]);
+			kept.push_back(v[2]);
+		}
+	}
+	r_corners = kept;
+}
+
+// Whether light passes a body or mesh of this look: it's see-through, and doesn't glow (a glowing pane is kept, as its
+// shape is where its light comes from).
+bool lets_light_through(const Pair<Color, Color> &p_look) {
+	return p_look.first.a < SEE_THROUGH_OPACITY && p_look.second.get_luminance() <= 0.0f;
+}
+
 // The look of the mesh a body belongs to (body_mesh), else a neutral gray. A "pxtgi_albedo" or "pxtgi_emission" Color
-// in the body's own metadata says it outright.
+// in the body's own metadata says it outright. The albedo's alpha is the body's opacity: see-through only if everything
+// drawn for it is (a car isn't, though its first mesh may be its windscreen).
 void body_look(Node *p_body, Color &r_albedo, Color &r_emission) {
 	r_albedo = Color(0.5, 0.5, 0.5);
 	r_emission = Color(0, 0, 0);
 	MeshInstance3D *mesh = body_mesh(p_body);
 	if (mesh) {
 		mesh_look(mesh, r_albedo, r_emission);
+		if (r_albedo.a < SEE_THROUGH_OPACITY) {
+			for (const MeshInstance3D *drawn : body_meshes(p_body, mesh)) {
+				if (mesh_opacity(drawn) >= SEE_THROUGH_OPACITY) {
+					r_albedo.a = 1.0f;
+					break;
+				}
+			}
+		}
 	}
 	if (p_body->has_meta(meta_albedo())) {
+		const float opacity = r_albedo.a;
 		r_albedo = Color(p_body->get_meta(meta_albedo())).srgb_to_linear();
+		r_albedo.a *= opacity;
 	}
 	if (p_body->has_meta(meta_emission())) {
 		r_emission = Color(p_body->get_meta(meta_emission())).srgb_to_linear();
@@ -946,15 +1152,42 @@ int build_triangle_tree(LocalVector<TriangleItem> &p_items, uint32_t p_from, uin
 } // namespace
 
 // The planes of a convex hull, or a triangle mesh's (or height map's) tree and triangles, in the shape's local space;
-// built the first time the shape is seen.
-const PXTGI3D::GeometryBlock *PXTGI3D::_geometry_for(const Ref<Shape3D> &p_shape) {
-	const ObjectID id = p_shape->get_instance_id();
-	if (const GeometryBlock *known = geometry_blocks.getptr(id)) {
+// built the first time the shape is seen. A triangle mesh leaves out its body's glass (unless p_whole): the same mesh
+// under bodies with different glass has a block for each (r_key, what tells them apart).
+const PXTGI3D::GeometryBlock *PXTGI3D::_geometry_for(const CollisionShape3D *p_node, uint64_t &r_key, bool p_whole) {
+	const Ref<Shape3D> shape = p_node->get_shape();
+	r_key = uint64_t(shape->get_instance_id());
+	LocalVector<GlassSurface> glass;
+	Transform3D to_shape;
+	if (!p_whole && Object::cast_to<ConcavePolygonShape3D>(shape.ptr())) {
+		glass = body_glass(p_node->get_parent());
+		if (!glass.is_empty()) {
+			to_shape = p_node->get_global_transform().affine_inverse();
+			uint32_t low = hash_murmur3_one_64(r_key, 1);
+			uint32_t high = hash_murmur3_one_64(r_key, 2);
+			for (const GlassSurface &g : glass) {
+				const uint64_t mesh = uint64_t(g.mesh->get_mesh()->get_instance_id()) + g.surface;
+				low = hash_murmur3_one_64(mesh, low);
+				high = hash_murmur3_one_64(mesh, high);
+				// Where the mesh is on the shape, to a centimeter (it wobbles as a body far from the origin moves).
+				const Transform3D at = to_shape * g.mesh->get_global_transform();
+				for (const Vector3 &v : { at.origin, at.basis.rows[0], at.basis.rows[1], at.basis.rows[2] }) {
+					for (int a = 0; a < 3; a++) {
+						const int32_t step = int32_t(Math::round(v[a] * 100.0f));
+						low = hash_murmur3_one_32(uint32_t(step), low);
+						high = hash_murmur3_one_32(uint32_t(step), high);
+					}
+				}
+			}
+			r_key = (uint64_t(high) << 32) | low;
+		}
+	}
+	if (const GeometryBlock *known = geometry_blocks.getptr(r_key)) {
 		return known->type ? known : nullptr;
 	}
 	GeometryBlock block;
 	Vector<Vector3> corners;
-	if (Ref<ConvexPolygonShape3D> convex = p_shape; convex.is_valid()) {
+	if (Ref<ConvexPolygonShape3D> convex = shape; convex.is_valid()) {
 		const Vector<Vector3> points = convex->get_points();
 		Geometry3D::MeshData hull;
 		if (points.size() >= 4 && ConvexHullComputer::convex_hull(points, hull) == OK && hull.faces.size() >= 4) {
@@ -970,9 +1203,14 @@ const PXTGI3D::GeometryBlock *PXTGI3D::_geometry_for(const Ref<Shape3D> &p_shape
 				block.bounds.expand_to(v);
 			}
 		}
-	} else if (Ref<ConcavePolygonShape3D> concave = p_shape; concave.is_valid()) {
+	} else if (Ref<ConcavePolygonShape3D> concave = shape; concave.is_valid()) {
 		corners = concave->get_faces();
-	} else if (Ref<HeightMapShape3D> height = p_shape; height.is_valid()) {
+		if (!glass.is_empty()) {
+			const int whole = corners.size();
+			cut_glass(corners, glass, to_shape);
+			block.cut = corners.size() < whole;
+		}
+	} else if (Ref<HeightMapShape3D> height = shape; height.is_valid()) {
 		// Godot's height map: a grid one unit apart, centered on the shape's origin.
 		const int w = height->get_map_width();
 		const int d = height->get_map_depth();
@@ -1014,8 +1252,8 @@ const PXTGI3D::GeometryBlock *PXTGI3D::_geometry_for(const Ref<Shape3D> &p_shape
 			block.bounds.expand_to(v);
 		}
 	}
-	geometry_blocks.insert(id, block);
-	const GeometryBlock *stored = geometry_blocks.getptr(id);
+	geometry_blocks.insert(r_key, block);
+	const GeometryBlock *stored = geometry_blocks.getptr(r_key);
 	return stored->type ? stored : nullptr;
 }
 
@@ -1312,8 +1550,8 @@ Pair<Color, Color> PXTGI3D::_look_of(Node *p_node) const {
 }
 
 // The looks of a slice of the tracked shapes and meshes, worked out again: a shape whose look changed is rewritten
-// (r_changed); one that starts or stops giving off light, or a collision shape given another Shape3D, means finding
-// the shapes again.
+// (r_changed); one that starts or stops giving off light or letting it through, or a collision shape given another
+// Shape3D, means finding the shapes again.
 void PXTGI3D::_restyle_slice(LocalVector<int> &r_changed) {
 	const uint32_t count = look_order.size();
 	for (uint32_t k = 0; k < count / 60 + 1 && count > 0; k++) {
@@ -1331,8 +1569,14 @@ void PXTGI3D::_restyle_slice(LocalVector<int> &r_changed) {
 		}
 		const Pair<Color, Color> look = _look_of(node);
 		const int *index = entry_of.getptr(id);
+		const CollisionShape3D *cs = Object::cast_to<CollisionShape3D>(node);
+		if (cs && Object::cast_to<ConcavePolygonShape3D>(cs->get_shape().ptr())) {
+			const uint32_t *glass = glass_of.getptr(id);
+			if (glass_signature(body_glass(cs->get_parent())) != (glass ? *glass : 0)) {
+				tracked_changed = true; // a pane turned solid or clear
+			}
+		}
 		if (index) {
-			const CollisionShape3D *cs = Object::cast_to<CollisionShape3D>(node);
 			if (cs && (cs->get_shape().is_valid() ? cs->get_shape()->get_instance_id() : ObjectID()) != shapes[*index].shape_resource) {
 				tracked_changed = true;
 			}
@@ -1340,7 +1584,7 @@ void PXTGI3D::_restyle_slice(LocalVector<int> &r_changed) {
 		if (look.first == known->first && look.second == known->second) {
 			continue;
 		}
-		if ((look.second.get_luminance() > 0.0f) != (known->second.get_luminance() > 0.0f)) {
+		if ((look.second.get_luminance() > 0.0f) != (known->second.get_luminance() > 0.0f) || lets_light_through(look) != lets_light_through(*known)) {
 			tracked_changed = true;
 		}
 		*known = look;
@@ -1492,6 +1736,8 @@ void PXTGI3D::_rescan() {
 	entry_of.clear();
 	traced_meshes.clear();
 	traced_nodes.clear();
+	glass_of.clear();
+	glass_wholes.clear();
 	// The skeletons of the meshes traced as their triangles: their physical bones' capsules are left out (the mesh
 	// stands for the character; the capsules would poke through it).
 	HashSet<ObjectID> traced_skeletons;
@@ -1567,12 +1813,28 @@ void PXTGI3D::_rescan() {
 				}
 			}
 			entry.fixed = Object::cast_to<StaticBody3D>(cs->get_parent()) && !Object::cast_to<AnimatableBody3D>(cs->get_parent());
+			bool cut = false;
 			if (cs->get_shape().is_valid()) {
+				if (Object::cast_to<ConcavePolygonShape3D>(cs->get_shape().ptr())) {
+					if (const uint32_t signature = glass_signature(body_glass(cs->get_parent()))) {
+						glass_of.insert(id, signature);
+						uint64_t whole;
+						if (_geometry_for(cs, whole, true)) {
+							glass_wholes.push_back(whole);
+						}
+					}
+				}
 				entry.shape_resource = cs->get_shape()->get_instance_id();
-				if (const GeometryBlock *block = _geometry_for(cs->get_shape())) {
+				if (const GeometryBlock *block = _geometry_for(cs, entry.geometry_key)) {
 					entry.geometry_type = block->type;
 					entry.local_bounds = block->bounds;
+					cut = block->cut;
 				}
+			}
+			// Glass: the light goes through, as it does in the image (its look is still followed, as it can turn
+			// solid). Of a mesh whose glass is cut out, the rest (the frame) stays.
+			if (lets_light_through(*look) && !cut) {
+				continue;
 			}
 		}
 		entry_of.insert(id, shapes.size());
@@ -1623,62 +1885,57 @@ void PXTGI3D::_rescan() {
 		} else if (CollisionShape3D *cs = Object::cast_to<CollisionShape3D>(node)) {
 			body_entries[cs->get_parent()->get_instance_id()].push_back(i);
 			shape_signature = hash_murmur3_one_64(cs->get_shape().is_valid() ? uint64_t(cs->get_shape()->get_instance_id()) : 0, shape_signature);
+			shape_signature = hash_murmur3_one_64(shapes[i].geometry_key, shape_signature);
 		}
 	}
 	mesh_shapes = false;
 	for (const ShapeEntry &entry : shapes) {
 		mesh_shapes = mesh_shapes || entry.geometry_type == 5;
 	}
-	// The geometry buffer: each hull's planes, each mesh's tree and triangles, laid end to end (in vec4s); rebuilt only
-	// when the set of shapes with geometry changes.
-	uint32_t signature = 0;
+	// The geometry buffer: each hull's planes, each mesh's tree and triangles, laid end to end (in vec4s). Kept as it is
+	// while it holds every shape's, as a new one is uploaded whole: laid out again when one is missing, or when most of
+	// it is no longer used. The meshes with glass are in it whole too, so a pane turning solid or clear finds its other
+	// version there.
+	HashSet<uint64_t> wanted;
+	int64_t wanted_size = 0;
+	bool rebuild = false;
+	auto want = [&](uint64_t p_key) {
+		if (wanted.has(p_key)) {
+			return;
+		}
+		wanted.insert(p_key);
+		const GeometryBlock &block = geometry_blocks[p_key];
+		wanted_size += block.planes.size() + block.nodes.size() + block.triangles.size();
+	};
 	for (const ShapeEntry &entry : shapes) {
 		if (entry.geometry_type && entry.traced < 0) {
-			CollisionShape3D *cs = ObjectDB::get_instance<CollisionShape3D>(entry.shape_node);
-			signature = hash_murmur3_one_64(cs ? uint64_t(cs->get_shape()->get_instance_id()) : 0, signature);
+			want(entry.geometry_key);
+			rebuild = rebuild || !geometry_placed.has(entry.geometry_key);
 		}
 	}
-	const bool rebuild = signature != geometry_signature;
-	geometry_signature = signature;
-	if (rebuild) {
+	for (uint64_t key : glass_wholes) {
+		want(key);
+	}
+	if (rebuild || wanted_size * 3 < geometry.size()) {
 		geometry.clear();
-	}
-	HashMap<ObjectID, Vector2i> placed;
-	int cursor = 0; // in vec4s: where the next block goes (the same places as when it was built)
-	for (ShapeEntry &entry : shapes) {
-		if (!entry.geometry_type || entry.traced >= 0) {
-			continue;
-		}
-		CollisionShape3D *cs = ObjectDB::get_instance<CollisionShape3D>(entry.shape_node);
-		const ObjectID shape_id = cs->get_shape()->get_instance_id();
-		if (const Vector2i *at = placed.getptr(shape_id)) {
-			entry.geometry_a = at->x;
-			entry.geometry_b = at->y;
-			continue;
-		}
-		const GeometryBlock &block = geometry_blocks[shape_id];
-		const int base = cursor;
-		if (block.type == 4) {
-			entry.geometry_a = base;
-			entry.geometry_b = block.planes.size() / 4;
-			cursor += block.planes.size() / 4;
-			if (rebuild) {
-				geometry.append_array(block.planes);
-			}
-		} else {
+		geometry_placed.clear();
+		for (uint64_t key : wanted) {
+			const GeometryBlock &block = geometry_blocks[key];
+			const int base = geometry.size() / 4;
 			// The mesh's node and triangle indices are relative: the shader adds these bases.
-			entry.geometry_a = base;
-			entry.geometry_b = base + block.nodes.size() / 4;
-			cursor += (block.nodes.size() + block.triangles.size()) / 4;
-			if (rebuild) {
-				geometry.append_array(block.nodes);
-				geometry.append_array(block.triangles);
-			}
+			geometry_placed.insert(key, Vector2i(base, block.type == 4 ? block.planes.size() / 4 : base + block.nodes.size() / 4));
+			geometry.append_array(block.planes);
+			geometry.append_array(block.nodes);
+			geometry.append_array(block.triangles);
 		}
-		placed.insert(shape_id, Vector2i(entry.geometry_a, entry.geometry_b));
-	}
-	if (rebuild) {
 		geometry_version = ++versions;
+	}
+	for (ShapeEntry &entry : shapes) {
+		if (entry.geometry_type && entry.traced < 0) {
+			const Vector2i &at = geometry_placed[entry.geometry_key];
+			entry.geometry_a = at.x;
+			entry.geometry_b = at.y;
+		}
 	}
 	// The traced meshes' trees and triangles, after the static geometry (rewritten in place every frame).
 	dynamic_geometry.clear();

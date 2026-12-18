@@ -91,7 +91,9 @@ class PXTGI3D : public Node3D {
 		// outside it doesn't glow (a pot's thin light strip lights only its band, not the pot). Unset: all of it.
 		bool glow_region_set = false;
 		AABB glow_region;
+		float glow_strength = 1.0f; // how much of that (or of the shape) glows: a hit there gives off this much of the glow
 		bool mesh_proxy = false;
+		int glow_part = -1; // a mesh proxy for one part of its mesh's glow (its box in local_bounds); -1: the whole mesh
 		bool fixed = false; // a static body's shape (not animatable): a reflection probe's capture of it stays true
 		ObjectID shape_resource; // a collision shape's Shape3D when found: another one means finding the shapes again
 		// Hulls and meshes: their type (4, 5), where their geometry starts in the geometry buffer, their local bounds.
@@ -200,18 +202,20 @@ class PXTGI3D : public Node3D {
 	bool mesh_shapes = false;
 	bool tree_mesh_walk = false;
 	LocalVector<int> emissive_entries; // shapes that give off light: sampled directly
-	// A mesh resource's surfaces' area-weighted mean normals (their length: how much of the surface faces that way),
-	// for which way a flat glow faces.
-	HashMap<ObjectID, Vector<Vector3>> surface_normals;
-	HashSet<int> chosen_emissives; // the emissives sampled directly last frame (shape indices): a head start this one
-	struct EmissiveSurface {
-		ObjectID mesh; // Unset: the shape's own box.
-		AABB bounds;
+	struct Emissive {
+		int entry = 0; // its shape
+		ObjectID mesh; // unset: the shape's own box
+		int surface = -1;
+		AABB bounds; // in the mesh's space
+		Vector3 facing; // its area-weighted mean normal there (its length: how much of it faces that way)
+		float strength = 1.0f; // how much of the box's surface glows
 	};
-	HashMap<int, EmissiveSurface> emissive_surfaces;
+	LocalVector<Emissive> emissives; // found at the last rescan
+	HashSet<int> chosen_emissives; // those sampled directly last frame (indices in emissives): a head start this one
+	void _find_emissives();
 	MeshInstance3D *_emissive_mesh(int p_index, int &r_surface) const;
-	bool _emissive_frame(int p_index, Transform3D &r_to_world, AABB &r_local);
-	Vector3 _emissive_facing(int p_index);
+	bool _emissive_frame(const Emissive &p_emissive, Transform3D &r_to_world, AABB &r_local) const;
+	Vector3 _emissive_facing(const Emissive &p_emissive) const;
 	LocalVector<float> ordered_floats; // the records in the tree's leaf order
 	LocalVector<float> tree_nodes;
 	LocalVector<int> leaf_order; // leaf slot -> shape

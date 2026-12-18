@@ -532,6 +532,218 @@ const Vector<float> &mesh_surface_areas(const Ref<Mesh> &p_mesh) {
 	return surface_areas.insert(p_mesh->get_instance_id(), areas)->value;
 }
 
+// Where a mesh's surface gives off light, when it glows: the boxes around its separate parts (a string of bulbs: a box
+// each, not one the length of the string).
+struct GlowBox {
+	AABB box;
+	float area = 0.0f; // its triangles'
+	Vector3 facing; // their mean normal, weighted by area: its length says how much of it faces that way
+
+	float box_area() const {
+		return 2.0f * (box.size.x * box.size.y + box.size.y * box.size.z + box.size.z * box.size.x);
+	}
+	// How bright the box is against the surface itself, so that it gives off as much light as what glows inside it: 1
+	// for what fills at least half of it (a panel, a tube, a bulb), less for a few bulbs in a large box.
+	float strength() const {
+		const float half = 0.5f * box_area();
+		return area > 0.0f && half > 0.0f ? MIN(area / half, 1.0f) : 1.0f;
+	}
+};
+
+struct GlowSurface {
+	int vertices = -1; // the surface's counts when it was read: others mean it was edited
+	int indices = -1;
+	GlowBox whole;
+	LocalVector<GlowBox> parts; // empty: one box fits it
+};
+
+// The glowing surfaces read so far, by mesh and surface (forgotten with the surface areas).
+HashMap<ObjectID, HashMap<int, GlowSurface>> glow_surfaces;
+
+constexpr int MAX_GLOW_PARTS = 16; // a surface
+
+// Reads a surface's triangles and boxes its glow: the box with the most empty space is cut in two where that leaves the
+// least box, until each is at least half filled or there are MAX_GLOW_PARTS.
+void build_glow(const Ref<Mesh> &p_mesh, int p_surface, GlowSurface &r_glow) {
+	const Array arrays = p_mesh->surface_get_arrays(p_surface);
+	const PackedVector3Array vertices = arrays[Mesh::ARRAY_VERTEX];
+	const PackedVector3Array normals = arrays[Mesh::ARRAY_NORMAL];
+	const PackedInt32Array indices = arrays[Mesh::ARRAY_INDEX];
+	const int count = vertices.size();
+	if (count == 0) {
+		return;
+	}
+	const Vector3 *v = vertices.ptr();
+	r_glow.whole.box.position = v[0];
+	for (int i = 1; i < count; i++) {
+		r_glow.whole.box.expand_to(v[i]);
+	}
+	if (p_mesh->surface_get_primitive_type(p_surface) != Mesh::PRIMITIVE_TRIANGLES) {
+		return;
+	}
+	struct Triangle {
+		AABB box;
+		Vector3 center;
+		Vector3 facing; // times its area
+		float area;
+	};
+	LocalVector<Triangle> triangles;
+	const int corners = indices.is_empty() ? count : indices.size();
+	const int *index = indices.ptr();
+	for (int t = 0; t + 2 < corners; t += 3) {
+		const int a = index ? index[t] : t;
+		const int b = index ? index[t + 1] : t + 1;
+		const int c = index ? index[t + 2] : t + 2;
+		if (a >= count || b >= count || c >= count) {
+			continue;
+		}
+		Triangle triangle;
+		triangle.area = (v[b] - v[a]).cross(v[c] - v[a]).length() * 0.5f;
+		if (triangle.area <= 0.0f) {
+			continue;
+		}
+		triangle.box.position = v[a];
+		triangle.box.expand_to(v[b]);
+		triangle.box.expand_to(v[c]);
+		triangle.center = triangle.box.get_center();
+		if (normals.size() == count) {
+			triangle.facing = (normals[a] + normals[b] + normals[c]).normalized() * triangle.area;
+		}
+		triangles.push_back(triangle);
+	}
+	if (triangles.is_empty()) {
+		return;
+	}
+	struct Range {
+		GlowBox glow;
+		uint32_t from;
+		uint32_t to;
+		bool done = false; // can't be cut
+	};
+	auto measure = [&](Range &r_range) {
+		r_range.glow = GlowBox();
+		r_range.glow.box = triangles[r_range.from].box;
+		for (uint32_t i = r_range.from; i < r_range.to; i++) {
+			r_range.glow.box.merge_with(triangles[i].box);
+			r_range.glow.area += triangles[i].area;
+			r_range.glow.facing += triangles[i].facing;
+		}
+		r_range.glow.facing /= r_range.glow.area;
+	};
+	LocalVector<Range> ranges;
+	Range all;
+	all.from = 0;
+	all.to = triangles.size();
+	measure(all);
+	r_glow.whole.area = all.glow.area;
+	r_glow.whole.facing = all.glow.facing;
+	ranges.push_back(all);
+	while (ranges.size() < (uint32_t)MAX_GLOW_PARTS) {
+		int widest = -1;
+		float most_empty = 0.0f;
+		for (uint32_t i = 0; i < ranges.size(); i++) {
+			const float empty = 0.5f * ranges[i].glow.box_area() - ranges[i].glow.area;
+			if (!ranges[i].done && empty > most_empty) {
+				most_empty = empty;
+				widest = i;
+			}
+		}
+		if (widest < 0) {
+			break;
+		}
+		const Range range = ranges[widest];
+		constexpr int BINS = 32;
+		float least = FLT_MAX;
+		int cut_axis = -1;
+		int cut_at = 0;
+		for (int axis = 0; axis < 3; axis++) {
+			const float low = range.glow.box.position[axis];
+			const float size = range.glow.box.size[axis];
+			if (size <= 0.0f) {
+				continue;
+			}
+			AABB boxes[BINS];
+			bool used[BINS] = {};
+			for (uint32_t i = range.from; i < range.to; i++) {
+				const int bin = CLAMP(int((triangles[i].center[axis] - low) / size * BINS), 0, BINS - 1);
+				boxes[bin] = used[bin] ? boxes[bin].merge(triangles[i].box) : triangles[i].box;
+				used[bin] = true;
+			}
+			// The box areas of everything above each cut, then those below it.
+			float above[BINS];
+			GlowBox side;
+			bool any = false;
+			for (int bin = BINS - 1; bin > 0; bin--) {
+				if (used[bin]) {
+					side.box = any ? side.box.merge(boxes[bin]) : boxes[bin];
+					any = true;
+				}
+				above[bin] = any ? side.box_area() : -1.0f;
+			}
+			any = false;
+			for (int bin = 1; bin < BINS; bin++) {
+				if (used[bin - 1]) {
+					side.box = any ? side.box.merge(boxes[bin - 1]) : boxes[bin - 1];
+					any = true;
+				}
+				if (any && above[bin] >= 0.0f && side.box_area() + above[bin] < least) {
+					least = side.box_area() + above[bin];
+					cut_axis = axis;
+					cut_at = bin;
+				}
+			}
+		}
+		if (cut_axis < 0) {
+			ranges[widest].done = true;
+			continue;
+		}
+		const float low = range.glow.box.position[cut_axis];
+		const float size = range.glow.box.size[cut_axis];
+		uint32_t middle = range.from;
+		for (uint32_t i = range.from; i < range.to; i++) {
+			if (CLAMP(int((triangles[i].center[cut_axis] - low) / size * BINS), 0, BINS - 1) < cut_at) {
+				SWAP(triangles[i], triangles[middle]);
+				middle++;
+			}
+		}
+		Range below;
+		below.from = range.from;
+		below.to = middle;
+		measure(below);
+		Range rest;
+		rest.from = middle;
+		rest.to = range.to;
+		measure(rest);
+		ranges[widest] = below;
+		ranges.push_back(rest);
+	}
+	// Only worth more boxes when they fit it clearly better than one (a coarse ball's don't).
+	float total = 0.0f;
+	for (const Range &range : ranges) {
+		total += range.glow.box_area();
+	}
+	if (ranges.size() > 1 && total < 0.7f * r_glow.whole.box_area()) {
+		for (const Range &range : ranges) {
+			r_glow.parts.push_back(range.glow);
+		}
+	}
+}
+
+const GlowSurface &glow_surface(const Ref<Mesh> &p_mesh, int p_surface) {
+	HashMap<int, GlowSurface> &surfaces = glow_surfaces[p_mesh->get_instance_id()];
+	const int vertices = p_mesh->surface_get_array_len(p_surface);
+	const int indices = p_mesh->surface_get_array_index_len(p_surface);
+	GlowSurface *known = surfaces.getptr(p_surface);
+	if (known == nullptr || known->vertices != vertices || known->indices != indices) {
+		GlowSurface fresh;
+		fresh.vertices = vertices;
+		fresh.indices = indices;
+		build_glow(p_mesh, p_surface, fresh);
+		known = &surfaces.insert(p_surface, fresh)->value;
+	}
+	return *known;
+}
+
 // How much of the light a surface stops: 1 unless it's drawn see-through, then its albedo's alpha (its texture's average
 // included). A "pxtgi_albedo" tag's alpha says it for a material Godot can't read (a ShaderMaterial's glass). Cut-out
 // surfaces (alpha scissor or hash: leaves, fences) count as solid.
@@ -636,6 +848,30 @@ void mesh_look(MeshInstance3D *p_mesh, Color &r_albedo, Color &r_emission) {
 		r_emission = Color(p_mesh->get_meta(meta_emission())).srgb_to_linear();
 		r_emission.a = 1.0f;
 	}
+}
+
+// A mesh's glowing surface (the brightest, as its look takes); -1 when none glows or the glow is given in metadata on the
+// MeshInstance3D.
+int glowing_surface(const MeshInstance3D *p_mesh) {
+	const Ref<Mesh> mesh = p_mesh->get_mesh();
+	if (mesh.is_null() || p_mesh->has_meta(meta_emission())) {
+		return -1;
+	}
+	int surface = -1;
+	float brightest = 0.0f;
+	for (int i = 0; i < mesh->get_surface_count(); i++) {
+		const float glow = material_glow(surface_material(p_mesh, i)).get_luminance();
+		if (glow > brightest) {
+			brightest = glow;
+			surface = i;
+		}
+	}
+	return surface;
+}
+
+// Whether a mesh's glow is spread over separate parts worth a box each: not those of a lamp under half a meter.
+bool glow_in_parts(const MeshInstance3D *p_mesh, const GlowSurface &p_glow) {
+	return !p_glow.parts.is_empty() && p_mesh->get_global_transform().xform(p_glow.whole.box).get_longest_axis_size() > 0.5f;
 }
 
 // The first MeshInstance3D among p_node's children.
@@ -1515,6 +1751,7 @@ void PXTGI3D::_track_all(Node *p_root) {
 	looks.clear();
 	texture_averages.clear();
 	surface_areas.clear();
+	glow_surfaces.clear();
 	collect(p_root, tracked);
 	tracked_root = p_root->get_instance_id();
 	tracked_changed = true;
@@ -1590,15 +1827,18 @@ void PXTGI3D::_restyle_slice(LocalVector<int> &r_changed) {
 		}
 		*known = look;
 		if (index) {
-			shapes[*index].albedo = look.first;
-			shapes[*index].emission = shapes[*index].traced >= 0 ? Color(0, 0, 0) : look.second;
-			r_changed.push_back(*index);
+			// A mesh whose glow is in parts has a shape for each, one after another.
+			for (uint32_t i = *index; i < shapes.size() && shapes[i].shape_node == id; i++) {
+				shapes[i].albedo = look.first;
+				shapes[i].emission = shapes[i].traced >= 0 ? Color(0, 0, 0) : look.second;
+				r_changed.push_back(i);
+			}
 		}
 	}
 }
 
-// The mesh drawing an emissive shape and its glowing surface (the brightest, as its look takes); null when the glow
-// isn't a surface's (given in metadata on the node, or no mesh).
+// The mesh drawing an emissive shape and its glowing surface; null when the glow isn't a surface's (given in metadata on
+// the node, or no mesh).
 MeshInstance3D *PXTGI3D::_emissive_mesh(int p_index, int &r_surface) const {
 	const ShapeEntry &entry = shapes[p_index];
 	Node *node = ObjectDB::get_instance<Node>(entry.shape_node);
@@ -1611,66 +1851,88 @@ MeshInstance3D *PXTGI3D::_emissive_mesh(int p_index, int &r_surface) const {
 	} else if (node->get_parent() != nullptr && !node->get_parent()->has_meta(meta_emission())) {
 		mesh = body_mesh(node->get_parent());
 	}
-	if (mesh == nullptr || mesh->get_mesh().is_null() || mesh->has_meta(meta_emission())) {
-		return nullptr;
-	}
-	const Ref<Mesh> source = mesh->get_mesh();
-	r_surface = -1;
-	float brightest = 0.0f;
-	for (int i = 0; i < source->get_surface_count(); i++) {
-		const float glow = material_glow(surface_material(mesh, i)).get_luminance();
-		if (glow > brightest) {
-			brightest = glow;
-			r_surface = i;
-		}
-	}
+	r_surface = mesh != nullptr ? glowing_surface(mesh) : -1;
 	return r_surface < 0 ? nullptr : mesh;
 }
 
-// Where an emissive gives off light: the box of its mesh's glowing surface, not of the whole shape. A door frame with a
-// thin strip of light otherwise shines from a slab the size of the door, around whatever stands by it, which can't
-// shadow it from inside that slab. Falls back on the shape's own box when the glow isn't a surface's.
-bool PXTGI3D::_emissive_frame(int p_index, Transform3D &r_to_world, AABB &r_local) {
-	if (!_entry_frame(p_index, r_to_world, r_local)) {
+// The emissives to sample: one for each shape that gives off light, or one for each part of its glow. Their boxes are
+// their meshes' glowing surfaces', not the whole shapes': a door frame with a thin strip of light otherwise shines from
+// a slab the size of the door, around whatever stands by it, which can't shadow it from inside that slab. An emissive
+// whose glow isn't a surface's takes the shape's own box.
+void PXTGI3D::_find_emissives() {
+	emissives.clear();
+	for (int i : emissive_entries) {
+		ShapeEntry &entry = shapes[i];
+		Emissive emissive;
+		emissive.entry = i;
+		int surface = -1;
+		MeshInstance3D *mesh = _emissive_mesh(i, surface);
+		if (mesh == nullptr) {
+			emissives.push_back(emissive);
+			continue;
+		}
+		const GlowSurface &glow = glow_surface(mesh->get_mesh(), surface);
+		emissive.mesh = glow.vertices > 0 ? mesh->get_instance_id() : ObjectID();
+		emissive.surface = surface;
+		const bool in_parts = mesh->is_inside_tree() && glow_in_parts(mesh, glow);
+		for (int k = 0; k < (in_parts ? (int)glow.parts.size() : 1); k++) {
+			if (entry.glow_part >= 0 && entry.glow_part != k) {
+				continue;
+			}
+			const GlowBox &box = in_parts ? glow.parts[k] : glow.whole;
+			emissive.bounds = box.box;
+			emissive.facing = box.facing;
+			emissive.strength = box.strength();
+			emissives.push_back(emissive);
+		}
+		if (entry.glow_part >= 0) {
+			entry.glow_strength = emissive.strength;
+			continue; // its box is its glow
+		}
+		// Where the glow is on the shape: the glowing surface's box in the shape's frame (the mesh and the shape move
+		// together, so it holds as the body moves), grown 5 cm so that a hit on the collision face over a strip set a
+		// little into the mesh counts.
+		Transform3D shape_frame;
+		float type;
+		Vector3 extents;
+		if (emissive.mesh.is_null() || !mesh->is_inside_tree() || !_shape_frame(i, shape_frame, type, extents)) {
+			continue;
+		}
+		AABB region = (shape_frame.affine_inverse() * mesh->get_global_transform()).xform(glow.whole.box);
+		Vector3 grow;
+		for (int a = 0; a < 3; a++) {
+			grow[a] = 0.05f / MAX(shape_frame.basis.get_column(a).length(), 1e-4f);
+		}
+		region.position -= grow;
+		region.size += grow * 2.0f;
+		entry.glow_region = region;
+		entry.glow_region_set = true;
+		entry.glow_strength = glow.whole.strength();
+	}
+}
+
+// Where an emissive gives off light: its box and that box's frame; false when its shape can't be traced (gone, hidden).
+bool PXTGI3D::_emissive_frame(const Emissive &p_emissive, Transform3D &r_to_world, AABB &r_local) const {
+	if (!_entry_frame(p_emissive.entry, r_to_world, r_local)) {
 		return false;
 	}
-	const EmissiveSurface *known = emissive_surfaces.getptr(p_index);
-	if (known == nullptr) {
-		EmissiveSurface found;
-		int surface = -1;
-		MeshInstance3D *mesh = _emissive_mesh(p_index, surface);
-		if (mesh != nullptr) {
-			const Array arrays = mesh->get_mesh()->surface_get_arrays(surface);
-			const PackedVector3Array vertices = arrays[Mesh::ARRAY_VERTEX];
-			if (!vertices.is_empty()) {
-				found.bounds.position = vertices[0];
-				for (const Vector3 &vertex : vertices) {
-					found.bounds.expand_to(vertex);
-				}
-				found.mesh = mesh->get_instance_id();
-			}
-		}
-		known = &emissive_surfaces.insert(p_index, found)->value;
-	}
-	const MeshInstance3D *mesh = ObjectDB::get_instance<MeshInstance3D>(known->mesh);
+	const MeshInstance3D *mesh = ObjectDB::get_instance<MeshInstance3D>(p_emissive.mesh);
 	if (mesh != nullptr && mesh->is_inside_tree()) {
 		r_to_world = mesh->get_global_transform();
-		r_local = known->bounds;
+		r_local = p_emissive.bounds;
 	}
 	return true;
 }
 
-// Which way an emissive shape's glow faces, in the world: along its mesh's glowing surface (the brightest, as its look
-// takes) when that surface mostly faces one way and is drawn one-sided; zero when it glows all round (a bulb, a
-// double-sided material, a glow given in metadata).
-Vector3 PXTGI3D::_emissive_facing(int p_index) {
-	int surface = -1;
-	MeshInstance3D *mesh = _emissive_mesh(p_index, surface);
-	if (mesh == nullptr) {
+// Which way an emissive's glow faces, in the world, when it mostly faces one way and is drawn one-sided; zero when it
+// glows all round (a bulb, a double-sided material, a glow given in metadata).
+Vector3 PXTGI3D::_emissive_facing(const Emissive &p_emissive) const {
+	const MeshInstance3D *mesh = ObjectDB::get_instance<MeshInstance3D>(p_emissive.mesh);
+	// One-sided when its front is at least half of it (a panel with its rim: about 0.8; a bulb: 0.1).
+	if (mesh == nullptr || !mesh->is_inside_tree() || p_emissive.facing.length() < 0.5f) {
 		return Vector3();
 	}
-	const Ref<Mesh> source = mesh->get_mesh();
-	const Ref<Material> material = surface_material(mesh, surface);
+	const Ref<Material> material = surface_material(mesh, p_emissive.surface);
 	const Ref<BaseMaterial3D> base = material;
 	if (base.is_valid() && base->get_cull_mode() == BaseMaterial3D::CULL_DISABLED) {
 		return Vector3();
@@ -1679,43 +1941,7 @@ Vector3 PXTGI3D::_emissive_facing(int p_index) {
 	if (shader_material.is_valid() && shader_material->get_shader().is_valid() && shader_material->get_shader()->get_code().contains("cull_disabled")) {
 		return Vector3();
 	}
-	const Vector<Vector3> *normals = surface_normals.getptr(source->get_instance_id());
-	if (normals == nullptr) {
-		// Each triangle's normal weighted by its area: a panel's front outweighs its rim, and opposite sides cancel
-		// (a closed shape, a bulb, comes to about zero).
-		Vector<Vector3> means;
-		for (int i = 0; i < source->get_surface_count(); i++) {
-			const Array arrays = source->surface_get_arrays(i);
-			const PackedVector3Array vertices = arrays[Mesh::ARRAY_VERTEX];
-			const PackedVector3Array vertex_normals = arrays[Mesh::ARRAY_NORMAL];
-			PackedInt32Array indices = arrays[Mesh::ARRAY_INDEX];
-			if (indices.is_empty()) {
-				for (int k = 0; k < vertices.size(); k++) {
-					indices.push_back(k);
-				}
-			}
-			Vector3 sum;
-			float area = 0.0f;
-			if (vertex_normals.size() == vertices.size()) {
-				for (int t = 0; t + 2 < indices.size(); t += 3) {
-					const int a = indices[t];
-					const int b = indices[t + 1];
-					const int c = indices[t + 2];
-					const float triangle = (vertices[b] - vertices[a]).cross(vertices[c] - vertices[a]).length() * 0.5f;
-					sum += (vertex_normals[a] + vertex_normals[b] + vertex_normals[c]).normalized() * triangle;
-					area += triangle;
-				}
-			}
-			means.push_back(area > 0.0f ? sum / area : Vector3());
-		}
-		normals = &surface_normals.insert(source->get_instance_id(), means)->value;
-	}
-	// One-sided when its front is at least half of it (a panel with its rim: about 0.8; a bulb: 0.1).
-	const Vector3 mean = surface < normals->size() ? (*normals)[surface] : Vector3();
-	if (mean.length() < 0.5f) {
-		return Vector3();
-	}
-	return mesh->get_global_basis().inverse().transposed().xform(mean).normalized();
+	return mesh->get_global_basis().inverse().transposed().xform(p_emissive.facing).normalized();
 }
 
 void PXTGI3D::_rescan() {
@@ -1725,8 +1951,6 @@ void PXTGI3D::_rescan() {
 	}
 	tracked_changed = false;
 	frames_since_rescan = 0;
-	surface_normals.clear();
-	emissive_surfaces.clear();
 	chosen_emissives.clear();
 	shapes.clear();
 	suns.clear();
@@ -1805,6 +2029,20 @@ void PXTGI3D::_rescan() {
 				continue;
 			}
 			entry.mesh_proxy = true;
+			// A shape for each separate part of its glow: a box around them all would block the light between them.
+			const int surface = glowing_surface(mesh);
+			if (surface >= 0 && mesh->is_inside_tree()) {
+				const GlowSurface &glow = glow_surface(mesh->get_mesh(), surface);
+				if (glow_in_parts(mesh, glow)) {
+					entry_of.insert(id, shapes.size());
+					for (uint32_t k = 0; k < glow.parts.size(); k++) {
+						entry.glow_part = k;
+						entry.local_bounds = glow.parts[k].box;
+						shapes.push_back(entry);
+					}
+					continue;
+				}
+			}
 		} else {
 			CollisionShape3D *cs = Object::cast_to<CollisionShape3D>(n);
 			if (const PhysicalBone3D *bone = Object::cast_to<PhysicalBone3D>(cs->get_parent())) {
@@ -1849,38 +2087,12 @@ void PXTGI3D::_rescan() {
 			emissive_entries.push_back(i);
 		}
 	}
-	// Where each emissive's glow is on its shape: its glowing surface's box in the shape's frame (the mesh and the
-	// shape move together, so it holds as the body moves), grown 5 cm so that a hit on the collision face over a
-	// strip set a little into the mesh counts.
-	for (int i : emissive_entries) {
-		ShapeEntry &entry = shapes[i];
-		entry.glow_region_set = false;
-		Transform3D mesh_frame;
-		AABB surface_box;
-		Transform3D shape_frame;
-		float type;
-		Vector3 extents;
-		if (!_emissive_frame(i, mesh_frame, surface_box) || !_shape_frame(i, shape_frame, type, extents)) {
-			continue;
-		}
-		const EmissiveSurface *surface = emissive_surfaces.getptr(i);
-		if (surface == nullptr || surface->mesh.is_null()) {
-			continue;
-		}
-		AABB region = (shape_frame.affine_inverse() * mesh_frame).xform(surface_box);
-		Vector3 grow;
-		for (int a = 0; a < 3; a++) {
-			grow[a] = 0.05f / MAX(shape_frame.basis.get_column(a).length(), 1e-4f);
-		}
-		region.position -= grow;
-		region.size += grow * 2.0f;
-		entry.glow_region = region;
-		entry.glow_region_set = true;
-	}
+	_find_emissives();
 	shape_signature = 0;
 	for (uint32_t i = 0; i < shapes.size(); i++) {
 		Object *node = ObjectDB::get_instance(shapes[i].shape_node);
 		shape_signature = hash_murmur3_one_64(uint64_t(shapes[i].shape_node), shape_signature);
+		shape_signature = hash_murmur3_one_64(uint64_t(shapes[i].glow_part + 1), shape_signature);
 		if (shapes[i].mesh_proxy || shapes[i].traced >= 0) {
 			proxy_entries.push_back(i);
 		} else if (CollisionShape3D *cs = Object::cast_to<CollisionShape3D>(node)) {
@@ -2000,7 +2212,7 @@ bool PXTGI3D::_shape_frame(int p_index, Transform3D &r_to_world, float &r_type, 
 		if (mesh == nullptr || !mesh->is_inside_tree() || !mesh->is_visible_in_tree() || mesh->get_mesh().is_null()) {
 			return false;
 		}
-		const AABB bounds = mesh->get_aabb();
+		const AABB bounds = entry.glow_part >= 0 ? entry.local_bounds : mesh->get_aabb();
 		extents = bounds.size * 0.5f;
 		to_world = mesh->get_global_transform() * Transform3D(Basis(), bounds.get_center());
 	} else {
@@ -2060,9 +2272,9 @@ void PXTGI3D::_pack_entry(int p_index, const Transform3D &p_to_world, float p_ty
 	p[17] = entry.albedo.g;
 	p[18] = entry.albedo.b;
 	p[19] = 1.0f;
-	p[20] = entry.emission.r;
-	p[21] = entry.emission.g;
-	p[22] = entry.emission.b;
+	p[20] = entry.emission.r * entry.glow_strength;
+	p[21] = entry.emission.g * entry.glow_strength;
+	p[22] = entry.emission.b * entry.glow_strength;
 	p[23] = entry.fixed ? 1.0f : 0.0f;
 	const Vector3 lo = entry.glow_region.position;
 	const Vector3 hi = entry.glow_region.get_end();
@@ -2354,10 +2566,10 @@ void PXTGI3D::_publish() {
 		// feet. Those chosen last frame get a head start, so the set changes gradually as the camera moves.
 		const Vector3 view_end = eye + eye_forward * 3.0f;
 		LocalVector<Pair<float, int>> scored;
-		for (int i : emissive_entries) {
+		for (int i = 0; i < (int)emissives.size(); i++) {
 			Transform3D frame;
 			AABB local;
-			if (!_emissive_frame(i, frame, local)) {
+			if (!_emissive_frame(emissives[i], frame, local)) {
 				continue;
 			}
 			const Vector3 center = frame.xform(local.get_center());
@@ -2366,7 +2578,7 @@ void PXTGI3D::_publish() {
 			const float sz = (frame.basis.get_column(2) * local.size.z).length();
 			const float face = MAX(MAX(sx * sy, sy * sz), sx * sz);
 			const Vector3 nearest = Geometry3D::get_closest_point_to_segment(center, eye, view_end);
-			float score = shapes[i].emission.get_luminance() * face / MAX(center.distance_squared_to(nearest), 1.0f);
+			float score = shapes[emissives[i].entry].emission.get_luminance() * emissives[i].strength * face / MAX(center.distance_squared_to(nearest), 1.0f);
 			if (chosen_emissives.has(i)) {
 				score *= 2.0f;
 			}
@@ -2383,10 +2595,11 @@ void PXTGI3D::_publish() {
 		chosen_emissives.clear();
 		s.emissive_count = 0;
 		for (int k = 0; k < count; k++) {
-			const int e = scored[k].second;
+			const Emissive &emissive = emissives[scored[k].second];
+			const int e = emissive.entry;
 			Transform3D frame;
 			AABB local;
-			_emissive_frame(e, frame, local);
+			_emissive_frame(emissive, frame, local);
 			s.emissive_count++;
 			const Vector3 half = local.size * 0.5f;
 			s.emissive_center[k] = frame.xform(local.get_center());
@@ -2396,11 +2609,12 @@ void PXTGI3D::_publish() {
 				s.emissive_axis[k][a] = frame.basis.xform(axis);
 			}
 			s.emissive_color[k] = shapes[e].emission;
-			s.emissive_facing[k] = _emissive_facing(e);
+			s.emissive_strength[k] = emissive.strength;
+			s.emissive_facing[k] = _emissive_facing(emissive);
 			// Three quarters by the light it gives, a quarter evenly: none goes unpicked for long.
 			s.emissive_pick[k] = 0.75f * (-scored[k].first) / MAX(total, 1e-12f) + 0.25f / count;
 			s.emissive_slot[k] = e < (int)entry_slot.size() ? entry_slot[e] : -1;
-			chosen_emissives.insert(e);
+			chosen_emissives.insert(scored[k].second);
 		}
 	}
 	s.geometry = geometry;

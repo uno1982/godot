@@ -94,7 +94,7 @@ layout(set = 0, binding = 9, std140) uniform Frame {
 	vec4 emit_x[64]; // half axes; the three w: which way a one-sided glow faces (zero: all round)
 	vec4 emit_y[64];
 	vec4 emit_z[64];
-	vec4 emit_color[64];
+	vec4 emit_color[64]; // w: how much of its box's surface glows
 	vec4 emit_cdf[16]; // how often each is picked, as running totals (four to a vec4)
 	uvec4 cache; // x: frame, y: slot mask, z: on, w: rays a texel
 	// Reflection probes whose light replaces this pass's inside their box (Godot's scene shader overrides the GI
@@ -1293,7 +1293,7 @@ vec3 emissive_candidate(vec3 x, vec3 n, vec2 xi, float pick, int count, out int 
 	r_dir = l;
 	r_dist = dist;
 	// pdf over the area picked from: 1 / (4 * area); this emissive picked with its share.
-	return f.emit_color[i].rgb * cos_x * cos_e * (4.0 * area) / d2 / share / 3.14159265;
+	return f.emit_color[i].rgb * f.emit_color[i].w * cos_x * cos_e * (4.0 * area) / d2 / share / 3.14159265;
 }
 
 // Whether something lies between x and the point on emissive p_index. The shadow ray stops where it enters the emissive's
@@ -3008,6 +3008,7 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 		data.emit_color[i][0] = s.emissive_color[i].r * exposure;
 		data.emit_color[i][1] = s.emissive_color[i].g * exposure;
 		data.emit_color[i][2] = s.emissive_color[i].b * exposure;
+		data.emit_color[i][3] = s.emissive_strength[i];
 	}
 	data.cache[0] = frame;
 	data.cache[1] = CACHE_SLOTS - 1;

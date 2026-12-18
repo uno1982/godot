@@ -148,6 +148,7 @@ public:
 		Vector3 emissive_center[MAX_EMISSIVES];
 		Vector3 emissive_axis[MAX_EMISSIVES][3];
 		Color emissive_color[MAX_EMISSIVES];
+		float emissive_strength[MAX_EMISSIVES]; // how much of its box's surface glows
 		Vector3 emissive_facing[MAX_EMISSIVES]; // the way a one-sided glow faces; zero: it glows all round
 		float emissive_pick[MAX_EMISSIVES]; // how often each is picked (the shares add up to 1)
 		int emissive_slot[MAX_EMISSIVES]; // its shape's slot in the tree's records (-1: none)

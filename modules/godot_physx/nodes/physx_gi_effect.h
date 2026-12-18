@@ -55,6 +55,7 @@ public:
 	RID accum[2]; // trace size: accumulated over frames, ping-ponged
 	RID accum_depth[2]; // trace size: the linear depth each accumulated texel was for
 	RID moments[2]; // trace size: brightness mean, its square's mean, and how many frames the history holds
+	RID change[2]; // trace size: how far the last few frames' average is from the history
 	RID variance; // trace size: how noisy each accumulated texel still is
 	RID filtered[2]; // trace size: the edge-aware filter's passes, ping-ponged
 	RID filtered_variance[2];
@@ -138,6 +139,7 @@ public:
 		float max_distance = 8.0f;
 		float world_distance = 30.0f; // how far a GI ray goes against the collision shapes
 		int rays_per_texel = 4;
+		float light_update_speed = 1.0f; // scales how many frames the history holds, down
 		int emissive_candidates = 6; // weighed by a texel for its one emissive shadow ray
 		// Emissive shapes sampled directly by every texel (the nearest to the camera): an oriented box each (center and
 		// three half axes, world space) and the light its surface gives off.

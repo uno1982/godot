@@ -554,10 +554,13 @@ multiple bounces.
   point weighs that many and traces one, so light beside a strip doesn't crawl
   in a scene with many of them. More is steadier and costs a little more of the
   trace pass; a scene with no emissives pays nothing.
-- The light is averaged over frames: about 20 with the camera still (a room
-  lit only through a small window stays steady), down to 6 while it moves
-  (walking into a dark tunnel, the light from where it was fades faster); the
-  frame's cost is the same either way. Light from off screen fades through
+- The light is averaged over frames: up to 128 where it's steady and the
+  camera still (which calms the noise), down to 6 while the camera moves
+  (walking into a dark tunnel, the light from where it was fades faster).
+  Where a light switches, flickers or moves, the older frames are dropped on
+  that part of the screen. `light_update_speed` (default `1.0`, `0.5` to `4`)
+  makes all of it follow changes sooner (noisier) or later (smoother), at the
+  same cost. Light from off screen fades through
   the radiance cache over a second or two. At a camera cut or a teleport,
   `reset_history()` starts over from the new view (`reset_history(true)`
   empties the cache too).

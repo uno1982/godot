@@ -425,11 +425,9 @@ void PhysXCloth3D::_collide() {
 		if (!ss->rest_info(params, &info)) {
 			continue;
 		}
-		// The PhysX backend reports info.normal as the direction to push the query
-		// shape out and info.point as (center - normal * penetration), so the
-		// penetration depth is just the projection back onto the normal.
+		// info.point is on the surface touched, info.normal the way out of it: the vertex stays its radius away.
 		const Vector3 push_dir = info.normal;
-		const float depth = (pos[i] - info.point).dot(push_dir);
+		const float depth = radius - (pos[i] - info.point).dot(push_dir);
 		if (depth > 0.0f) {
 			pos[i] += push_dir * (depth + 0.001f);
 			const float vn = vel[i].dot(push_dir);

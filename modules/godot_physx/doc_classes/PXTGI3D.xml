@@ -56,6 +56,10 @@
 		<member name="intensity" type="float" setter="set_intensity" getter="get_intensity" default="1.0">
 			How strong the bounce light is: [code]1.0[/code] is physically based; higher brightens it artistically.
 		</member>
+		<member name="light_update_speed" type="float" setter="set_light_update_speed" getter="get_light_update_speed" default="1.0">
+			How quickly the bounce light follows a change in the scene, from [code]0.5[/code] to [code]4[/code]. Higher values follow lights that move, flicker or switch sooner, and show more noise; lower values are smoother while the light changes slowly, and take longer to settle. The cost is the same at any value.
+			Most scenes can keep [code]1.0[/code]: where the light is steady it's averaged over many frames, and where it changes the older frames are dropped, on that part of the screen only. Direct light isn't affected: it's always up to date.
+		</member>
 		<member name="max_distance" type="float" setter="set_max_distance" getter="get_max_distance" default="8.0">
 			How far, in meters, rays follow what is on screen before continuing against the collision shapes.
 		</member>

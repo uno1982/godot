@@ -75,6 +75,7 @@ class PXTGI3D : public Node3D {
 	bool cache_reset = false;
 	bool multi_bounce = true;
 	int rays_per_texel = 4;
+	float light_update_speed = 1.0f;
 	int emissive_candidates = 6;
 	int reflection_mode = 2;
 	float reflection_cutoff = 0.5f;
@@ -260,6 +261,8 @@ public:
 	float get_world_ray_distance() const { return world_ray_distance; }
 	void set_rays_per_texel(int p_value) { rays_per_texel = CLAMP(p_value, 1, 4); }
 	int get_rays_per_texel() const { return rays_per_texel; }
+	void set_light_update_speed(float p_value) { light_update_speed = CLAMP(p_value, 0.5f, 4.0f); }
+	float get_light_update_speed() const { return light_update_speed; }
 	void set_emissive_candidates(int p_value) { emissive_candidates = CLAMP(p_value, 1, 16); }
 	int get_emissive_candidates() const { return emissive_candidates; }
 	void set_multi_bounce(bool p_value) { multi_bounce = p_value; }

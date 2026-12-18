@@ -43,6 +43,7 @@
 #include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
 
+#include <PxImmediateMode.h>
 #include <PxPhysicsAPI.h>
 
 using namespace physx;
@@ -455,10 +456,152 @@ GodotPhysXShape3D *query_shape(RID p_shape_rid) {
 		return nullptr;
 	}
 	GodotPhysXShape3D *shape = server->get_shape(p_shape_rid);
-	if (!shape || !shape->is_valid()) {
+	if (!shape || !(shape->is_valid() || shape->is_separation_ray())) {
 		return nullptr;
 	}
 	return shape;
+}
+
+// A SeparationRayShape3D has no PhysX geometry. What it touches is what a ray along it (its +Z) hits; moved, it's swept
+// as a capsule too thin to matter.
+constexpr float RAY_SHAPE_RADIUS = 0.0005f;
+
+struct RayShape {
+	Vector3 from;
+	Vector3 direction;
+	real_t length = 0.0;
+
+	RayShape(const GodotPhysXShape3D *p_shape, const Transform3D &p_transform) {
+		const Vector3 along = p_transform.basis.get_column(2) * p_shape->get_ray_length();
+		from = p_transform.origin;
+		length = along.length();
+		direction = length > CMP_EPSILON ? along / length : Vector3(0, 0, 1);
+	}
+
+	Vector3 get_tip() const { return from + direction * length; }
+};
+
+// The shapes a ray shape touches, up to p_max: those its ray enters from outside.
+void ray_shape_touches(PxScene *p_scene, const RayShape &p_ray, const PhysicsDirectSpaceState3D::ShapeParameters &p_parameters, int p_max, LocalVector<PxRaycastHit> &r_hits) {
+	r_hits.clear();
+	if (p_max <= 0 || p_ray.length <= CMP_EPSILON) {
+		return;
+	}
+	RayQueryFilter filter;
+	filter.set_from(p_parameters);
+	const PxQueryFilterData fd(PxQueryFlag::eSTATIC | PxQueryFlag::eDYNAMIC | PxQueryFlag::ePREFILTER | PxQueryFlag::ePOSTFILTER | PxQueryFlag::eNO_BLOCK);
+	r_hits.resize(p_max);
+	PxRaycastBuffer buffer(r_hits.ptr(), (PxU32)p_max);
+	p_scene->raycast(to_px(p_ray.from), to_px(p_ray.direction), (PxReal)p_ray.length, buffer, PxHitFlag::ePOSITION | PxHitFlag::eNORMAL | PxHitFlag::eFACE_INDEX, fd, &filter);
+	r_hits.resize(buffer.getNbTouches());
+}
+
+// A ray shape on the move meets what it wasn't touching already (as on Godot Physics and Jolt).
+class RaySweepFilter : public QueryFilter {
+public:
+	virtual PxQueryHitType::Enum postFilter(const PxFilterData &, const PxQueryHit &p_hit, const PxShape *, const PxRigidActor *) override {
+		return static_cast<const PxLocationHit &>(p_hit).distance <= 0.0f ? PxQueryHitType::eNONE : PxQueryHitType::eBLOCK;
+	}
+};
+
+// How far a shape moving from p_pose, first stopped at p_distance, has to go to overlap what it met: a query for the
+// contact there finds it (as ShapeCast3D does). PhysX's sweeps of boxes and hulls stop a few millimeters short.
+real_t overlap_distance(const PxGeometry &p_shape, const PxTransform &p_pose, const PxVec3 &p_direction, real_t p_distance, const PxSweepHit &p_hit) {
+	const PxTransform collider_pose = p_hit.actor->getGlobalPose() * p_hit.shape->getLocalPose();
+	real_t further = 0.001;
+	for (; further < 0.05; further *= 2.0) {
+		const PxTransform pose(p_pose.p + p_direction * PxReal(p_distance + further), p_pose.q);
+		if (PxGeometryQuery::overlap(p_shape, pose, p_hit.shape->getGeometry(), collider_pose)) {
+			break;
+		}
+	}
+	return p_distance + further;
+}
+
+// Where a query's shape and a collider touch: a point on each, and which way the shape has to move to come out.
+struct QueryContact {
+	Vector3 on_shape;
+	Vector3 on_collider;
+	Vector3 normal;
+	real_t depth = 0.0;
+};
+
+class QueryContactRecorder : public immediate::PxContactRecorder {
+public:
+	LocalVector<QueryContact> &contacts;
+
+	explicit QueryContactRecorder(LocalVector<QueryContact> &r_contacts) :
+			contacts(r_contacts) {}
+
+	virtual bool recordContacts(const PxContactPoint *p_points, PxU32 p_count, PxU32) override {
+		for (PxU32 i = 0; i < p_count; i++) {
+			if (p_points[i].separation > 0.0f) {
+				continue;
+			}
+			QueryContact contact;
+			contact.normal = to_godot(p_points[i].normal);
+			contact.depth = -p_points[i].separation;
+			contact.on_collider = to_godot(p_points[i].point);
+			contact.on_shape = contact.on_collider - contact.normal * contact.depth;
+			contacts.push_back(contact);
+		}
+		return true;
+	}
+};
+
+// PhysX's contact cache, for the one call.
+class QueryContactCache : public PxCacheAllocator {
+	alignas(16) PxU8 stack[16384];
+	LocalVector<PxU8 *> heap;
+	PxU32 used = 0;
+
+public:
+	virtual PxU8 *allocateCacheData(const PxU32 p_size) override {
+		const PxU32 size = (p_size + 15) & ~15u;
+		if (used + size <= sizeof(stack)) {
+			used += size;
+			return stack + used - size;
+		}
+		heap.push_back(static_cast<PxU8 *>(memalloc(size + 16)));
+		return reinterpret_cast<PxU8 *>((reinterpret_cast<uintptr_t>(heap[heap.size() - 1]) + 15) & ~uintptr_t(15));
+	}
+
+	~QueryContactCache() {
+		for (PxU8 *block : heap) {
+			memfree(block);
+		}
+	}
+};
+
+// The contacts between a query's shape and a collider it overlaps.
+void query_contacts(const PxGeometry &p_shape, const PxTransform &p_pose, const PxOverlapHit &p_hit, LocalVector<QueryContact> &r_contacts) {
+	r_contacts.clear();
+	const PxGeometry &collider = p_hit.shape->getGeometry();
+	const PxTransform collider_pose = p_hit.actor->getGlobalPose() * p_hit.shape->getLocalPose();
+	const bool surface = p_shape.getType() >= PxGeometryType::eTRIANGLEMESH;
+	if (!surface || collider.getType() < PxGeometryType::eTRIANGLEMESH) {
+		const PxGeometry *shape_list = &p_shape;
+		const PxGeometry *collider_list = &collider;
+		PxCache cache;
+		QueryContactCache allocator;
+		QueryContactRecorder recorder(r_contacts);
+		immediate::PxGenerateContacts(&shape_list, &collider_list, &p_pose, &collider_pose, &cache, 1, recorder, 0.001f, 0.01f, 1.0f, allocator);
+		// PhysX gives a contact's point on either one, by the pair of types. On the collider, it's inside the shape (and
+		// so is a point half as deep); on the shape, half the depth on is outside it, by that much. Asked of a solid one of
+		// the two. (pointDistance() returns the square distance, 0 inside.)
+		for (QueryContact &contact : r_contacts) {
+			const Vector3 point = contact.on_collider;
+			const Vector3 half = contact.normal * (contact.depth * 0.5);
+			const real_t outside = 0.25 * contact.depth * 0.25 * contact.depth;
+			const bool on_shape = surface
+					? PxGeometryQuery::pointDistance(to_px(point + half), collider, collider_pose) < outside
+					: PxGeometryQuery::pointDistance(to_px(point - half), p_shape, p_pose) > outside;
+			if (on_shape) {
+				contact.on_shape = point;
+				contact.on_collider = point + contact.normal * contact.depth;
+			}
+		}
+	}
 }
 
 } //namespace
@@ -550,6 +693,23 @@ int GodotPhysXDirectSpaceState3D::intersect_shape(const ShapeParameters &p_param
 	ERR_FAIL_NULL_V(scene, 0);
 	GodotPhysXShape3D *shape = query_shape(p_parameters.shape_rid);
 	ERR_FAIL_NULL_V(shape, 0);
+	if (shape->is_separation_ray()) {
+		LocalVector<PxRaycastHit> hits;
+		ray_shape_touches(scene, RayShape(shape, p_parameters.transform), p_parameters, p_result_max, hits);
+		int found = 0;
+		for (const PxRaycastHit &hit : hits) {
+			const QueryHitObject o = hit_object(hit.actor, hit.shape);
+			if (!o.rid.is_valid()) {
+				continue;
+			}
+			r_results[found].rid = o.rid;
+			r_results[found].collider_id = o.instance_id;
+			r_results[found].collider = r_results[found].collider_id.is_valid() ? ObjectDB::get_instance(r_results[found].collider_id) : nullptr;
+			r_results[found].shape = shape_index_of(hit.shape);
+			found++;
+		}
+		return found;
+	}
 	const GodotPhysXShape3D::ScaledGeometry g = shape->scaled_geometry(p_parameters.transform.basis.get_scale());
 	if (p_result_max <= 0) {
 		return 0;
@@ -589,21 +749,35 @@ bool GodotPhysXDirectSpaceState3D::cast_motion(const ShapeParameters &p_paramete
 	ERR_FAIL_NULL_V(scene, false);
 	GodotPhysXShape3D *shape = query_shape(p_parameters.shape_rid);
 	ERR_FAIL_NULL_V(shape, false);
-	const GodotPhysXShape3D::ScaledGeometry g = shape->scaled_geometry(p_parameters.transform.basis.get_scale());
 
 	const real_t motion_len = p_parameters.motion.length();
 	if (motion_len <= CMP_EPSILON) {
 		return true;
 	}
 
-	QueryFilter filter;
-	filter.set_from(p_parameters);
 	PxQueryFilterData fd(PxQueryFlag::eSTATIC | PxQueryFlag::eDYNAMIC | PxQueryFlag::ePREFILTER);
-
-	const PxTransform pose = to_px(p_parameters.transform) * g.local_pose;
+	const PxVec3 direction = to_px(p_parameters.motion / motion_len);
+	PxGeometryHolder moving;
+	PxTransform pose;
 	PxSweepBuffer hit;
-	const bool has_hit = scene->sweep(g.geom.any(), pose, to_px(p_parameters.motion / motion_len),
-			(PxReal)motion_len, hit, PxHitFlag::ePOSITION | PxHitFlag::eNORMAL, fd, &filter);
+	bool has_hit;
+	if (shape->is_separation_ray()) {
+		const RayShape ray(shape, p_parameters.transform);
+		RaySweepFilter filter;
+		filter.set_from(p_parameters);
+		fd.flags |= PxQueryFlag::ePOSTFILTER;
+		// (A PhysX capsule lies along its X.)
+		moving.storeAny(PxCapsuleGeometry(RAY_SHAPE_RADIUS, MAX((PxReal)ray.length * 0.5f - RAY_SHAPE_RADIUS, 1e-4f)));
+		pose = PxTransform(to_px(ray.from + ray.direction * ray.length * 0.5), PxShortestRotation(PxVec3(1, 0, 0), to_px(ray.direction)));
+		has_hit = scene->sweep(moving.any(), pose, direction, (PxReal)motion_len, hit, PxHitFlag::ePOSITION | PxHitFlag::eNORMAL, fd, &filter);
+	} else {
+		const GodotPhysXShape3D::ScaledGeometry g = shape->scaled_geometry(p_parameters.transform.basis.get_scale());
+		QueryFilter filter;
+		filter.set_from(p_parameters);
+		moving = g.geom;
+		pose = to_px(p_parameters.transform) * g.local_pose;
+		has_hit = scene->sweep(moving.any(), pose, direction, (PxReal)motion_len, hit, PxHitFlag::ePOSITION | PxHitFlag::eNORMAL, fd, &filter);
+	}
 
 	if (!has_hit || !hit.hasBlock) {
 		return true;
@@ -611,7 +785,7 @@ bool GodotPhysXDirectSpaceState3D::cast_motion(const ShapeParameters &p_paramete
 
 	const real_t frac = CLAMP((real_t)hit.block.distance / motion_len, (real_t)0.0, (real_t)1.0);
 	p_closest_safe = frac;
-	p_closest_unsafe = frac;
+	p_closest_unsafe = MIN(overlap_distance(moving.any(), pose, direction, hit.block.distance, hit.block) / motion_len, (real_t)1.0);
 	if (r_info) {
 		const QueryHitObject o = hit_object(hit.block.actor, hit.block.shape);
 		r_info->point = to_godot(hit.block.position);
@@ -625,11 +799,22 @@ bool GodotPhysXDirectSpaceState3D::cast_motion(const ShapeParameters &p_paramete
 }
 
 bool GodotPhysXDirectSpaceState3D::collide_shape(const ShapeParameters &p_parameters, Vector3 *r_results, int p_result_max, int &r_result_count) {
-	r_result_count = 0;
+	r_result_count = 0; // in pairs: a point on the shape and one on the collider
 	PxScene *scene = space ? space->get_px_scene() : nullptr;
 	ERR_FAIL_NULL_V(scene, false);
 	GodotPhysXShape3D *shape = query_shape(p_parameters.shape_rid);
 	ERR_FAIL_NULL_V(shape, false);
+	if (shape->is_separation_ray()) {
+		const RayShape ray(shape, p_parameters.transform);
+		LocalVector<PxRaycastHit> hits;
+		ray_shape_touches(scene, ray, p_parameters, p_result_max, hits);
+		for (const PxRaycastHit &hit : hits) {
+			r_results[r_result_count * 2] = ray.get_tip();
+			r_results[r_result_count * 2 + 1] = to_godot(hit.position);
+			r_result_count++;
+		}
+		return r_result_count > 0;
+	}
 	const GodotPhysXShape3D::ScaledGeometry g = shape->scaled_geometry(p_parameters.transform.basis.get_scale());
 	if (p_result_max <= 0) {
 		return false;
@@ -639,23 +824,23 @@ bool GodotPhysXDirectSpaceState3D::collide_shape(const ShapeParameters &p_parame
 	filter.set_from(p_parameters);
 	PxQueryFilterData fd(PxQueryFlag::eSTATIC | PxQueryFlag::eDYNAMIC | PxQueryFlag::ePREFILTER | PxQueryFlag::eNO_BLOCK);
 
-	const int max_hits = p_result_max / 2;
 	LocalVector<PxOverlapHit> touches;
-	touches.resize(MAX(max_hits, 1));
-	PxOverlapBuffer buf(touches.ptr(), (PxU32)MAX(max_hits, 1));
+	touches.resize(p_result_max);
+	PxOverlapBuffer buf(touches.ptr(), (PxU32)p_result_max);
 
 	const PxTransform pose = to_px(p_parameters.transform) * g.local_pose;
 	scene->overlap(g.geom.any(), pose, buf, fd, &filter);
 
-	for (PxU32 i = 0; i < buf.getNbTouches() && r_result_count + 2 <= p_result_max; i++) {
-		const PxOverlapHit &h = buf.getTouch(i);
-		PxVec3 dir;
-		PxF32 depth;
-		if (PxGeometryQuery::computePenetration(dir, depth, g.geom.any(), pose,
-					h.shape->getGeometry(), h.actor->getGlobalPose() * h.shape->getLocalPose())) {
-			const Vector3 on_collider = to_godot(pose.p) - to_godot(dir) * depth;
-			r_results[r_result_count++] = to_godot(pose.p); // point on the query shape
-			r_results[r_result_count++] = on_collider; // point on the collider
+	LocalVector<QueryContact> contacts;
+	for (PxU32 i = 0; i < buf.getNbTouches(); i++) {
+		query_contacts(g.geom.any(), pose, buf.getTouch(i), contacts);
+		for (const QueryContact &contact : contacts) {
+			if (r_result_count == p_result_max) {
+				return true;
+			}
+			r_results[r_result_count * 2] = contact.on_shape;
+			r_results[r_result_count * 2 + 1] = contact.on_collider;
+			r_result_count++;
 		}
 	}
 	return r_result_count > 0;
@@ -666,34 +851,77 @@ bool GodotPhysXDirectSpaceState3D::rest_info(const ShapeParameters &p_parameters
 	ERR_FAIL_NULL_V(scene, false);
 	GodotPhysXShape3D *shape = query_shape(p_parameters.shape_rid);
 	ERR_FAIL_NULL_V(shape, false);
+	if (shape->is_separation_ray()) {
+		const RayShape ray(shape, p_parameters.transform);
+		LocalVector<PxRaycastHit> hits;
+		ray_shape_touches(scene, ray, p_parameters, 32, hits);
+		const PxRaycastHit *deepest = nullptr;
+		for (const PxRaycastHit &hit : hits) {
+			if (deepest == nullptr || hit.distance < deepest->distance) {
+				deepest = &hit;
+			}
+		}
+		if (deepest == nullptr) {
+			return false;
+		}
+		const QueryHitObject o = hit_object(deepest->actor, deepest->shape);
+		r_info->point = to_godot(deepest->position);
+		r_info->normal = shape->is_ray_sliding_on_slope() ? to_godot(deepest->normal) : -ray.direction;
+		r_info->rid = o.rid;
+		r_info->collider_id = o.instance_id;
+		r_info->shape = shape_index_of(deepest->shape);
+		r_info->linear_velocity = o.body ? o.body->get_velocity_at_position(r_info->point) : Vector3();
+		return true;
+	}
 	const GodotPhysXShape3D::ScaledGeometry g = shape->scaled_geometry(p_parameters.transform.basis.get_scale());
 
 	QueryFilter filter;
 	filter.set_from(p_parameters);
 	PxQueryFilterData fd(PxQueryFlag::eSTATIC | PxQueryFlag::eDYNAMIC | PxQueryFlag::ePREFILTER | PxQueryFlag::eNO_BLOCK);
 
-	PxOverlapHit touch;
-	PxOverlapBuffer buf(&touch, 1);
+	constexpr PxU32 MAX_TOUCHES = 32;
+	PxOverlapHit touches[MAX_TOUCHES];
+	PxOverlapBuffer buf(touches, MAX_TOUCHES);
 	const PxTransform pose = to_px(p_parameters.transform) * g.local_pose;
 	scene->overlap(g.geom.any(), pose, buf, fd, &filter);
-	if (buf.getNbTouches() == 0) {
+
+	// The collider it's deepest in, at the middle of the contacts that face the same way there (a box flat on a wall:
+	// the middle of where they meet, not one of its corners).
+	const PxOverlapHit *deepest_hit = nullptr;
+	real_t deepest = -1.0;
+	LocalVector<QueryContact> contacts;
+	for (PxU32 i = 0; i < buf.getNbTouches(); i++) {
+		query_contacts(g.geom.any(), pose, buf.getTouch(i), contacts);
+		const QueryContact *best = nullptr;
+		for (const QueryContact &contact : contacts) {
+			if (best == nullptr || contact.depth > best->depth) {
+				best = &contact;
+			}
+		}
+		if (best == nullptr || best->depth <= deepest) {
+			continue;
+		}
+		Vector3 middle;
+		int count = 0;
+		for (const QueryContact &contact : contacts) {
+			if (contact.depth > best->depth - 0.001 && contact.normal.dot(best->normal) > 0.999) {
+				middle += contact.on_collider;
+				count++;
+			}
+		}
+		deepest = best->depth;
+		deepest_hit = &buf.getTouch(i);
+		r_info->point = middle / count;
+		r_info->normal = best->normal;
+	}
+	if (deepest_hit == nullptr) {
 		return false;
 	}
 
-	const PxOverlapHit &h = buf.getTouch(0);
-	PxVec3 dir;
-	PxF32 depth;
-	const PxTransform collider_pose = h.actor->getGlobalPose() * h.shape->getLocalPose();
-	if (!PxGeometryQuery::computePenetration(dir, depth, g.geom.any(), pose, h.shape->getGeometry(), collider_pose)) {
-		return false;
-	}
-
-	const QueryHitObject o = hit_object(h.actor, h.shape);
-	r_info->point = to_godot(pose.p) - to_godot(dir) * depth;
-	r_info->normal = to_godot(dir);
+	const QueryHitObject o = hit_object(deepest_hit->actor, deepest_hit->shape);
 	r_info->rid = o.rid;
 	r_info->collider_id = o.instance_id;
-	r_info->shape = shape_index_of(h.shape);
+	r_info->shape = shape_index_of(deepest_hit->shape);
 	r_info->linear_velocity = o.body ? o.body->get_velocity_at_position(r_info->point) : Vector3();
 	return true;
 }

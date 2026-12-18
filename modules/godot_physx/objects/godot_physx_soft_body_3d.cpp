@@ -590,14 +590,11 @@ void GodotPhysXSoftBody3D::_refresh_contacts() {
 		if (!ss->rest_info(params, &info)) {
 			continue;
 		}
-		// rest_info reports info.point = query_center - normal * penetration, so
-		// penetration = (pos - info.point) . normal (> 0 while overlapping). Cache
-		// the actual surface plane -- point on the surface + its outward normal --
-		// so _resolve_contacts() can keep the vertex on the outside all frame
-		// even as it moves.
-		const float penetration = (pos[i] - info.point).dot(info.normal);
+		// Cache the plane the vertex has to stay outside of (the surface it touches, its radius out), so that
+		// _resolve_contacts() can keep it there all frame even as it moves.
 		contact_n[i] = info.normal;
-		contact_p[i] = pos[i] + info.normal * penetration; // point on the surface
+		contact_p[i] = info.point + info.normal * radius;
+		const float penetration = (contact_p[i] - pos[i]).dot(info.normal);
 		contact_hit[i] = 1;
 		if (penetration > 0.0f) {
 			contact_count++;

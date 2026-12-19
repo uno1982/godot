@@ -1965,6 +1965,7 @@ void main() {
 	}
 	Cell cell = cells.c[slot];
 	if (f.cache.x - floatBitsToUint(cell.pos.w) > 600u) {
+		cells.c[slot].normal.w = 0.0; // nothing to read for whoever finds the slot just claimed again
 		cache_keys.k[slot] = 0u;
 		return;
 	}
@@ -1999,7 +2000,7 @@ void main() {
 	// gone) only its last 4, so the old light doesn't linger for seconds.
 	float samples = min(cell.normal.w + 1.0, f.reflect.w > 0.0 ? 4.0 : 32.0);
 	vec3 incoming = mix(cell.incoming.rgb, arriving, 1.0 / samples);
-	if (any(isnan(incoming))) {
+	if (any(isnan(incoming)) || any(isinf(incoming))) {
 		incoming = vec3(0.0);
 	}
 	cells.c[slot].incoming = vec4(incoming, 0.0);
@@ -2553,6 +2554,9 @@ bool PhysXGIEffect::_ensure(RenderingDevice *p_rd) {
 		zeros.fill(0);
 		cache_keys = p_rd->storage_buffer_create(zeros.size(), zeros);
 		cache_cells = p_rd->storage_buffer_create(CACHE_SLOTS * 5 * 4 * sizeof(float));
+		// Empty too: a ray can read a cell another one has just claimed, before that one has written it. What was in the
+		// memory before (Vulkan hands it back as it was) then went into the cache as light, and spread from there.
+		p_rd->buffer_clear(cache_cells, 0, CACHE_SLOTS * 5 * 4 * sizeof(float));
 	}
 	if (debug_buffer.is_null()) {
 		Vector<uint8_t> zeros;
@@ -2729,6 +2733,7 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 		history_serial = s.history_serial;
 		if (s.cache_reset && cache_keys.is_valid()) {
 			rd->buffer_clear(cache_keys, 0, CACHE_SLOTS * sizeof(uint32_t));
+			rd->buffer_clear(cache_cells, 0, CACHE_SLOTS * 5 * 4 * sizeof(float));
 		}
 	}
 	// No last frame yet (the first, or the first since the buffers were remade at a new size): Godot's image is a new

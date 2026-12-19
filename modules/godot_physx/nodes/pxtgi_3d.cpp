@@ -468,6 +468,7 @@ Color material_glow(const Ref<Material> &p_material) {
 // without physical light units). With them, Godot scales it by its intensity instead: lux for the sun, lumens over 4 pi
 // for an omni light and over pi for a spot.
 Color light_strength(const Light3D *p_light) {
+	Color color = p_light->get_color().srgb_to_linear();
 	float strength = p_light->get_param(Light3D::PARAM_ENERGY);
 	if (GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/use_physical_light_units")) {
 		const float intensity = p_light->get_param(Light3D::PARAM_INTENSITY);
@@ -478,8 +479,10 @@ Color light_strength(const Light3D *p_light) {
 		} else {
 			strength *= intensity / (Math::PI * Math::PI);
 		}
+		// Their temperature colors them as well, on top of the light's own color.
+		color *= p_light->get_correlated_color().srgb_to_linear();
 	}
-	return p_light->get_color().srgb_to_linear() * strength;
+	return color * strength;
 }
 
 // The material a mesh's surface is drawn with, as MeshInstance3D::get_active_material() gives it but without its error

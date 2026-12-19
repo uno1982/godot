@@ -529,16 +529,20 @@ multiple bounces.
   strength Godot renders them (lumens, lux, `emission_intensity`, the
   camera's exposure).
 - Forward+ only. It uses SDFGI as its switch: while visible it turns SDFGI on
-  in the scene's `Environment` at its cheapest settings and replaces its
-  light; hidden or removed, the environment's own SDFGI settings are back.
+  in the scene's `Environment` at cheap settings (two cascades) and replaces
+  its light; hidden or removed, the environment's own SDFGI settings are back.
+  Alpha-blended materials and volumetric fog can't take PXTGI's light and are
+  lit by those two cascades, about 25 m around the camera.
   The scene needs an `Environment`. While visible, Godot's SDFGI step is
   replaced in every world, so another `World3D` can't use SDFGI at the same
   time (VoxelGI alone is fine). Each viewport keeps its own history.
 - Reflections: surfaces at or below `reflection_roughness_cutoff` (`0.5`)
-  get traced reflections, rougher ones keep Godot's (probes, sky). Raising
-  the cutoff into common materials' roughness costs a lot. `reflection_mode`
-  picks Godot's own, traced on screen only, traced on screen and then against
-  the collision shapes (the default), or that plus reflection probes.
+  get traced reflections; rougher ones reflect the light PXTGI's rays found
+  there, and the sky only as far as they saw it (probes still draw over it).
+  Raising the cutoff into common materials' roughness costs a lot.
+  `reflection_mode` picks Godot's own, traced on screen only, traced on
+  screen and then against the collision shapes (the default), or that plus
+  reflection probes.
 - Reflection probes override PXTGI inside their box, as they do SDFGI and
   VoxelGI: a probe's cubemap replaces the traced reflections (any
   `intensity` above 0) and its ambient replaces the bounce light (any

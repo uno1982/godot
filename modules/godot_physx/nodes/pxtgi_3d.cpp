@@ -2694,15 +2694,16 @@ void PXTGI3D::_publish() {
 	}
 	s.light_changed = fresh_frames > 0;
 	PhysXGIEffect::set_settings(get_instance_id(), s);
-	// SDFGI is only the switch that makes surfaces read the GI buffer: on, at its cheapest (one cascade of 8 m cells,
-	// so a moving camera rarely makes it re-voxelize).
+	// SDFGI is the switch that makes surfaces read the GI buffer, and what lights those that can't: alpha-blended ones
+	// (and volumetric fog) take its probes' light instead. Two cascades, with the sky and a bounce; the cells are small
+	// because larger ones let the sky into closed rooms.
 	Ref<Environment> env = camera && camera->get_environment().is_valid() ? camera->get_environment() : get_world_3d()->get_environment();
 	if (environment.is_valid() && environment != env) {
 		environment->set_sdfgi_enabled(environment->is_sdfgi_enabled());
 	}
 	environment = env;
 	if (env.is_valid()) {
-		RenderingServer::get_singleton()->environment_set_sdfgi(env->get_rid(), true, 1, 8.0f, RSE::ENV_SDFGI_Y_SCALE_100_PERCENT, false, 0.0f, false, 1.0f, 1.1f, 1.1f);
+		RenderingServer::get_singleton()->environment_set_sdfgi(env->get_rid(), true, 2, 0.2f, RSE::ENV_SDFGI_Y_SCALE_100_PERCENT, false, 0.5f, true, 1.0f, 1.1f, 1.1f);
 	}
 
 	// Anything that changes the light (shapes moved, lights, settings) means converging again.

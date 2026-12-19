@@ -52,6 +52,15 @@ class PhysXGIView : public RenderBufferCustomDataRD {
 
 public:
 	RID trace; // trace size: this frame's rays (premultiplied light, hit fraction)
+	// The direction of that light (turned_light in the shaders): how its brightness and the hit fraction change as the
+	// surface turns, accumulated and filtered, all trace size; from this frame's emissive samples and rays (how bright
+	// each was).
+	RID light_slope_trace;
+	RID rays_trace;
+	RID light_slope[2];
+	RID hit_slope[2];
+	RID light_slope_filtered[2];
+	RID hit_slope_filtered[2];
 	RID accum[2]; // trace size: accumulated over frames, ping-ponged
 	RID accum_depth[2]; // trace size: the linear depth each accumulated texel was for
 	RID moments[2]; // trace size: brightness mean, its square's mean, and how many frames the history holds
@@ -165,6 +174,9 @@ public:
 		int traced_count = 0;
 		Vector3 traced_lo[MAX_TRACED];
 		Vector3 traced_hi[MAX_TRACED];
+		// The world bounds of the see-through surfaces that glow, all together: reflections look for them apart.
+		bool has_clear_glow = false;
+		AABB clear_glow;
 		int probe_count = 0;
 		Transform3D probe_to_local[MAX_PROBES];
 		Vector3 probe_core[MAX_PROBES];

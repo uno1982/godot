@@ -2273,7 +2273,7 @@ void PXTGI3D::_pack_entry(int p_index, const Transform3D &p_to_world, float p_ty
 	p[16] = entry.albedo.r;
 	p[17] = entry.albedo.g;
 	p[18] = entry.albedo.b;
-	p[19] = 1.0f;
+	p[19] = entry.emission.get_luminance() > 0.0f ? entry.albedo.a : 1.0f; // what doesn't glow stops the light
 	p[20] = entry.emission.r * entry.glow_strength;
 	p[21] = entry.emission.g * entry.glow_strength;
 	p[22] = entry.emission.b * entry.glow_strength;
@@ -2631,6 +2631,14 @@ void PXTGI3D::_publish() {
 			s.traced_lo[s.traced_count] = box.position;
 			s.traced_hi[s.traced_count] = box.get_end();
 			s.traced_count++;
+		}
+	}
+
+	for (int i : emissive_entries) {
+		if (shapes[i].albedo.a < SEE_THROUGH_OPACITY && i < (int)entry_valid.size() && entry_valid[i]) {
+			const AABB box = entry_bounds[i].grow(0.02f);
+			s.clear_glow = s.has_clear_glow ? s.clear_glow.merge(box) : box;
+			s.has_clear_glow = true;
 		}
 	}
 

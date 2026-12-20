@@ -34,6 +34,7 @@
 #include "core/templates/local_vector.h"
 #include "scene/3d/node_3d.h"
 
+class MeshInstance3D;
 class Texture2D;
 
 // What floats on water (PhysXBuoyancy3D, PhysXBoat3D, PhysXWaterSpray3D, PhysXWaterWake3D) asks of it: its surface's
@@ -42,7 +43,15 @@ class Texture2D;
 class PhysXWaterBody3D : public Node3D {
 	GDCLASS(PhysXWaterBody3D, Node3D);
 
+	uint32_t layers = 1;
+	bool receive_gi = false;
+
 protected:
+	// The mesh a water draws its surface with, null when it has none (yet). _update_surface_rendering() hands it the
+	// settings below; a water calls it when it makes the mesh.
+	virtual MeshInstance3D *_get_surface_mesh() const { return nullptr; }
+	void _update_surface_rendering();
+
 	static void _bind_methods();
 	void _notification(int p_what);
 	float _sample_height_excluding_wake_bind(Vector3 p_world_pos, Object *p_wake) const;
@@ -52,6 +61,13 @@ protected:
 	GDVIRTUAL1RC(bool, _covers, Vector3)
 
 public:
+	void set_layers(uint32_t p_layers);
+	uint32_t get_layers() const { return layers; }
+	// Whether the surface is lit by VoxelGI and SDFGI. Off by default: it's alpha blended, so under SDFGI (and PXTGI) it
+	// would reflect the blurry sky of SDFGI's grid near the camera and the real one past it, with a seam between them.
+	void set_receive_gi(bool p_enable);
+	bool is_receiving_gi() const { return receive_gi; }
+
 	static StringName group_name() { return SNAME("_physx_water_body"); }
 	// The water a node floating with no water set floats on: in its world, the first whose area holds the node
 	// (covers()), else the first in its world; null when there is none.

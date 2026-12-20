@@ -533,6 +533,9 @@ multiple bounces.
   its light; hidden or removed, the environment's own SDFGI settings are back.
   Alpha-blended materials and volumetric fog can't take PXTGI's light and are
   lit by those two cascades, about 25 m around the camera.
+  The module's water keeps out of them and reflects the real sky: no hard
+  edge where they end. Under a roof, turn on its `receive_gi` or place a
+  reflection probe there.
   The scene needs an `Environment`. While visible, Godot's SDFGI step is
   replaced in every world, so another `World3D` can't use SDFGI at the same
   time (VoxelGI alone is fine). Each viewport keeps its own history.

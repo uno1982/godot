@@ -69,6 +69,7 @@ class PhysXWaterSurface3D : public PhysXWaterBody3D {
 	GDCLASS(PhysXWaterSurface3D, PhysXWaterBody3D);
 
 protected:
+	virtual MeshInstance3D *_get_surface_mesh() const override { return mesh_instance; }
 	static void _bind_methods();
 	void _notification(int p_what);
 

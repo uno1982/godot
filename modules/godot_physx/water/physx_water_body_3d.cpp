@@ -31,8 +31,28 @@
 #include "physx_water_body_3d.h"
 
 #include "core/object/class_db.h"
+#include "scene/3d/mesh_instance_3d.h"
 #include "scene/main/scene_tree.h"
 #include "scene/resources/3d/world_3d.h"
+
+void PhysXWaterBody3D::_update_surface_rendering() {
+	MeshInstance3D *surface = _get_surface_mesh();
+	if (surface == nullptr) {
+		return;
+	}
+	surface->set_layer_mask(layers);
+	surface->set_gi_mode(receive_gi ? GeometryInstance3D::GI_MODE_STATIC : GeometryInstance3D::GI_MODE_DISABLED);
+}
+
+void PhysXWaterBody3D::set_layers(uint32_t p_layers) {
+	layers = p_layers;
+	_update_surface_rendering();
+}
+
+void PhysXWaterBody3D::set_receive_gi(bool p_enable) {
+	receive_gi = p_enable;
+	_update_surface_rendering();
+}
 
 void PhysXWaterBody3D::_notification(int p_what) {
 	switch (p_what) {
@@ -104,4 +124,12 @@ void PhysXWaterBody3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_wet", "world_pos"), &PhysXWaterBody3D::is_wet);
 	ClassDB::bind_method(D_METHOD("submit_sphere", "owner", "world_pos", "radius", "strength"), &PhysXWaterBody3D::submit_sphere, DEFVAL(1.0f));
 	ClassDB::bind_method(D_METHOD("clear_sphere", "owner"), &PhysXWaterBody3D::clear_sphere);
+	ClassDB::bind_method(D_METHOD("set_layers", "layers"), &PhysXWaterBody3D::set_layers);
+	ClassDB::bind_method(D_METHOD("get_layers"), &PhysXWaterBody3D::get_layers);
+	ClassDB::bind_method(D_METHOD("set_receive_gi", "enable"), &PhysXWaterBody3D::set_receive_gi);
+	ClassDB::bind_method(D_METHOD("is_receiving_gi"), &PhysXWaterBody3D::is_receiving_gi);
+
+	ADD_GROUP("Surface", "");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "layers", PROPERTY_HINT_LAYERS_3D_RENDER), "set_layers", "get_layers");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "receive_gi"), "set_receive_gi", "is_receiving_gi");
 }

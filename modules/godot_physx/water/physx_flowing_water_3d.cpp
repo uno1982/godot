@@ -740,6 +740,7 @@ void PhysXFlowingWater3D::_rebuild() {
 		mesh_instance = memnew(MeshInstance3D);
 		mesh_instance->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
 		add_child(mesh_instance, false, INTERNAL_MODE_BACK);
+		_update_surface_rendering();
 	}
 	mesh_instance->set_as_top_level(true);
 	mesh_instance->set_global_transform(Transform3D(Basis(), Vector3(grid_center.x, 0.0, grid_center.y)));

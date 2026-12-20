@@ -60,6 +60,7 @@ public:
 	};
 
 protected:
+	virtual MeshInstance3D *_get_surface_mesh() const override { return mesh_instance; }
 	static void _bind_methods();
 	void _notification(int p_what);
 

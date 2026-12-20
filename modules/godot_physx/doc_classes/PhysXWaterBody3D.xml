@@ -91,4 +91,13 @@
 			</description>
 		</method>
 	</methods>
+	<members>
+		<member name="layers" type="int" setter="set_layers" getter="get_layers" default="1">
+			The render layers the water's surface is drawn on, as [member VisualInstance3D.layers]. Put it on a layer of its own to give it a [ReflectionProbe] that leaves what floats in the probe's box alone: set the probe's [member ReflectionProbe.reflection_mask] to that layer only. No effect on a script's own water, which draws nothing.
+		</member>
+		<member name="receive_gi" type="bool" setter="set_receive_gi" getter="is_receiving_gi" default="false">
+			Whether the water's surface takes its light and reflections from [VoxelGI] and SDFGI. Off by default, so that it reflects the real sky (and any [ReflectionProbe]) everywhere: being transparent, under SDFGI or [PXTGI3D] it would reflect a blurry sky from SDFGI's grid around the camera and the real one past it, with a hard edge between the two (about 25 m away with [PXTGI3D]).
+			Turn it on for water under a roof (a cave, a sewer), where the sky would be wrong, or place a [ReflectionProbe] there. No effect on an unshaded surface ([PhysXWaterSurface3D] without a [member PhysXWaterSurface3D.water_material] of your own), nor on a script's own water.
+		</member>
+	</members>
 </class>

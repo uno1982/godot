@@ -298,6 +298,35 @@ vec4 round_hits(vec4 c) {
 vec2 history_uv(ivec2 px, ivec2 size, ivec2 p_pixel, vec2 p_prev) {
 	return (vec2(px) + 0.5) / vec2(size) + (p_prev - vec2(p_pixel)) / vec2(f.sizes.xy);
 }
+
+// The four texels of a history around uv and their weights, only those on the surface looked for (by its depth then):
+// blended blindly, the street's light gets onto the leaves and railings in front of it as soon as the camera moves.
+// False: none of them is.
+bool history_taps(sampler2D depths, vec2 uv, ivec2 size, float expected, out ivec2 first, out vec4 weights) {
+	vec2 at = uv * vec2(size) - 0.5;
+	first = ivec2(floor(at));
+	vec2 t = at - vec2(first);
+	weights = vec4((1.0 - t.x) * (1.0 - t.y), t.x * (1.0 - t.y), (1.0 - t.x) * t.y, t.x * t.y);
+	for (int i = 0; i < 4; i++) {
+		ivec2 q = first + ivec2(i & 1, i >> 1);
+		if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size)) || abs(texelFetch(depths, q, 0).r - expected) > 0.05 * expected) {
+			weights[i] = 0.0;
+		}
+	}
+	float sum = dot(weights, vec4(1.0));
+	weights /= max(sum, 1e-6);
+	return sum > 0.01;
+}
+
+vec4 history_read(sampler2D t, ivec2 first, vec4 weights) {
+	vec4 c = vec4(0.0);
+	for (int i = 0; i < 4; i++) {
+		if (weights[i] > 0.0) {
+			c += texelFetch(t, first + ivec2(i & 1, i >> 1), 0) * weights[i];
+		}
+	}
+	return c;
+}
 )";
 
 // The collision shapes the rays fall back on (bindings 4 and 5), and the light leaving them; spliced in at @WORLD@ by
@@ -1694,10 +1723,13 @@ void main() {
 		vec2 pp = prev_pixel(p, expected);
 		if (on_screen(pp)) {
 			vec2 uv = history_uv(px, f.sizes.zw, fp, pp);
-			float was = texture(prev_depth_tex, uv).r;
-			if (abs(was - expected) < 0.05 * expected) {
-				vec4 was_light = texture(prev_accum, uv);
-				vec3 was_m = texture(prev_moments, uv).xyz;
+			ivec2 tap;
+			vec4 taps_w;
+			if (history_taps(prev_depth_tex, uv, f.sizes.zw, expected, tap, taps_w)) {
+				vec4 was_light_slope = history_read(prev_light_slope, tap, taps_w);
+				vec4 was_hit_slope = history_read(prev_hit_slope, tap, taps_w);
+				vec4 was_light = history_read(prev_accum, tap, taps_w);
+				vec3 was_m = history_read(prev_moments, tap, taps_w).xyz;
 				if (!any(isnan(was_light)) && !any(isnan(was_m))) {
 					// A surface just uncovered takes its first frames at full weight, then settles to a longer average: about
 					// 20 frames with the camera still, down to 6 while it moves (pc.history.y, by its speed). The rays
@@ -1712,7 +1744,7 @@ void main() {
 					float gain = 1.0;
 					vec2 was_recent = vec2(0.0);
 					if (pc.history.z > pc.history.y) {
-						was_recent = texture(prev_change, uv).xy;
+						was_recent = history_read(prev_change, tap, taps_w).xy;
 						// One texel's few last rays can't tell a change from noise; those of the 10x10 around it on the
 						// same surface can.
 						vec2 sum = vec2(0.0);
@@ -1757,8 +1789,8 @@ void main() {
 					recent = mix(was + was_recent, vec2(l, now.a), 1.0 / min(frames, pc.recent.x)) - mix(was, vec2(l, now.a), alpha);
 					stat_was_a = was_light.a;
 					result = mix(was_light, now, alpha);
-					light_slope = mix(texture(prev_light_slope, uv), light_slope, alpha);
-					hit_slope = mix(texture(prev_hit_slope, uv), hit_slope, alpha);
+					light_slope = mix(was_light_slope, light_slope, alpha);
+					hit_slope = mix(was_hit_slope, hit_slope, alpha);
 					m = vec3(mix(was_m.xy, vec2(l, l * l), alpha), frames);
 				}
 			}
@@ -2114,9 +2146,11 @@ void main() {
 		vec2 pp = prev_pixel(p, expected);
 		if (on_screen(pp)) {
 			vec2 uv = history_uv(px, pc.size.xy, fp, pp);
-			float was = texture(prev_depth_tex, uv).r;
-			vec4 was_light = texture(prev_accum, uv);
-			if (abs(was - expected) < 0.05 * expected && !any(isnan(was_light))) {
+			ivec2 tap;
+			vec4 taps_w;
+			bool same = history_taps(prev_depth_tex, uv, pc.size.xy, expected, tap, taps_w);
+			vec4 was_light = history_read(prev_accum, tap, taps_w);
+			if (same && !any(isnan(was_light))) {
 				// Blended with each side weighted down by its brightness (as tone mapped), so a lone bright ray (a
 				// light, a glint) doesn't flare the accumulated reflection for frames.
 				float take = mix(0.45, 0.06, min(sqrt(rough * 2.5), 1.0));

@@ -78,6 +78,7 @@
 #include "servers/rendering/rendering_server.h"
 
 #include <algorithm>
+#include <cfloat>
 
 int PXTGI3D::users = 0;
 uint64_t PXTGI3D::versions = 0;

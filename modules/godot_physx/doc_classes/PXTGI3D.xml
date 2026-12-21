@@ -57,8 +57,9 @@
 			How strong the bounce light is: [code]1.0[/code] is physically based; higher brightens it artistically.
 		</member>
 		<member name="light_update_speed" type="float" setter="set_light_update_speed" getter="get_light_update_speed" default="1.0">
-			How quickly the bounce light follows a change in the scene, from [code]0.5[/code] to [code]4[/code]. Higher values follow lights that move, flicker or switch sooner, and show more noise; lower values are smoother while the light changes slowly, and take longer to settle. The cost is the same at any value.
-			Most scenes can keep [code]1.0[/code]: where the light is steady it's averaged over many frames, and where it changes the older frames are dropped, on that part of the screen only. Direct light isn't affected: it's always up to date.
+			How many frames the bounce light is averaged over, from [code]0.5[/code] to [code]4[/code]: the frame counts are divided by this value. With the camera still the light settles to about 20 frames and grows to 128 where it's steady; where a light moves, flickers or switches, that part of the screen keeps the last 4. At [code]0.5[/code] that's 40, 256 and 8 frames: smoother in shade, and changes show later. Higher values follow changes sooner and show more noise. The cost is the same at any value.
+			While the camera moves (1 m/s, or turning 45 degrees a second) the light is averaged over 6 frames at [code]1.0[/code] and below, and 4 from [code]1.5[/code] up, so this value changes little there.
+			Only the bounce light (from surfaces and the sky) is affected. Direct light is always up to date, and reflections keep their own history.
 		</member>
 		<member name="max_distance" type="float" setter="set_max_distance" getter="get_max_distance" default="8.0">
 			How far, in meters, rays follow what is on screen before continuing against the collision shapes.

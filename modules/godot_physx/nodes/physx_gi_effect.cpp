@@ -2328,7 +2328,8 @@ void main() {
 	float untraced = int(f.reflect.x) != 0 ? 1.0 : 0.0;
 	// Only surfaces smooth enough to have taken reflection rays gather them.
 	if (int(f.reflect.x) != 0 && rough <= f.reflect.y) {
-		vec2 rc = (vec2(fp) + 0.5) * vec2(pc.out_size.zw) / vec2(f.sizes.xy) - 0.5;
+		// This pixel in reflection texels: texel t was traced at frame pixel (t + 0.5) * scale (frame_pixel).
+		vec2 rc = vec2(fp) * vec2(pc.out_size.zw) / vec2(f.sizes.xy) - 0.5;
 		ivec2 rb = ivec2(floor(rc));
 		// A mirror whose normal turns fast (thin chrome trim, a normal map) can't be shown by one ray per 2 x 2 pixels:
 		// each block shows its own reflection, with a hard edge to the next. How far this pixel's normal is from those
@@ -2419,7 +2420,8 @@ void main() {
 		return;
 	}
 
-	vec2 tc = (vec2(fp) + 0.5) * vec2(f.sizes.zw) / vec2(f.sizes.xy) - 0.5;
+	// This pixel in trace texels, as above.
+	vec2 tc = vec2(fp) * vec2(f.sizes.zw) / vec2(f.sizes.xy) - 0.5;
 	ivec2 base = ivec2(floor(tc));
 	vec4 sum = vec4(0.0);
 	float weights = 0.0;

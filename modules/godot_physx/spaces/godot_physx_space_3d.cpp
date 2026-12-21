@@ -1115,6 +1115,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const Physics
 	PxVec3 rec_point(0.0f);
 	const PxRigidActor *rec_actor = nullptr;
 	const PxShape *rec_shape = nullptr;
+	int rec_local = 0;
 
 	for (int iter = 0; iter < 4; iter++) {
 		PxVec3 iter_recover(0.0f);
@@ -1139,11 +1140,12 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const Physics
 						rec_point = rh.block.position;
 						rec_actor = rh.block.actor;
 						rec_shape = rh.block.shape;
+						rec_local = i;
 					}
 				}
 				continue;
 			}
-			if (!sr || !sr->shape || !sr->shape->is_valid()) {
+			if (!sr || sr->disabled || !sr->shape || !sr->shape->is_valid()) {
 				continue;
 			}
 			const GodotPhysXShape3D::ScaledGeometry sg = sr->shape->scaled_geometry(motion_scale * sr->xform.basis.get_scale());
@@ -1170,6 +1172,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const Physics
 						rec_point = pose.p;
 						rec_actor = h.actor;
 						rec_shape = h.shape;
+						rec_local = i;
 					}
 				}
 			}
@@ -1187,6 +1190,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const Physics
 	const real_t motion_len = p_params.motion.length();
 	real_t safe_fraction = 1.0;
 	PxSweepHit best_hit;
+	int best_local = 0; // which of the body's shapes hit
 	bool has_hit = false;
 
 	// Extra depenetration from geometry that computePenetration() can't handle
@@ -1203,6 +1207,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const Physics
 		bool resweep = false;
 		PxSweepHit resting_hit;
 		bool resting = false;
+		int resting_local = 0;
 		for (int pass = 0; pass < 2; pass++) {
 			if (pass == 1) {
 				if (!resweep) {
@@ -1211,6 +1216,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const Physics
 				// The first sweep's floor, if it found nothing it was stopped by.
 				resting = has_hit && safe_fraction == (real_t)1.0;
 				resting_hit = best_hit;
+				resting_local = best_local;
 				safe_fraction = 1.0;
 				best_hit = PxSweepHit();
 				has_hit = false;
@@ -1239,12 +1245,13 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const Physics
 							best_hit.normal = rh.block.normal;
 							best_hit.distance = rh.block.distance;
 							best_hit.faceIndex = rh.block.faceIndex;
+							best_local = i;
 							has_hit = true;
 						}
 					}
 					continue;
 				}
-				if (!sr || !sr->shape || !sr->shape->is_valid()) {
+				if (!sr || sr->disabled || !sr->shape || !sr->shape->is_valid()) {
 					continue;
 				}
 				const GodotPhysXShape3D::ScaledGeometry sg = sr->shape->scaled_geometry(motion_scale * sr->xform.basis.get_scale());
@@ -1364,10 +1371,12 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const Physics
 						const bool leaving = hit.block.normal.dot(unit_dir) > 0.001f;
 						if (!pressed && !leaving && hit.block.normal.y > 0.3f && (!has_hit || safe_fraction > (real_t)0.0)) {
 							best_hit = hit.block;
+							best_local = i;
 							has_hit = true;
 						} else if (pressed) {
 							safe_fraction = 0.0;
 							best_hit = hit.block;
+							best_local = i;
 							has_hit = true;
 						}
 						continue;
@@ -1388,6 +1397,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const Physics
 					if (frac < safe_fraction) {
 						safe_fraction = frac;
 						best_hit = hit.block;
+						best_local = i;
 						has_hit = true;
 					}
 				}
@@ -1395,6 +1405,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const Physics
 		}
 		if (!has_hit && resting) {
 			best_hit = resting_hit;
+			best_local = resting_local;
 			has_hit = true;
 		}
 	}
@@ -1419,7 +1430,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const Physics
 			c.collider = other ? other->get_self() : RID();
 			c.collider_id = other ? other->get_instance_id() : ObjectID();
 			c.collider_velocity = other ? other->get_velocity_at_position(c.position) : Vector3();
-			c.local_shape = 0;
+			c.local_shape = best_local;
 			c.collider_shape = best_hit.shape ? (int)reinterpret_cast<uintptr_t>(best_hit.shape->userData) : 0;
 			c.depth = margin;
 			r_result->collision_count = 1;
@@ -1432,7 +1443,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const Physics
 			c.collider = other ? other->get_self() : RID();
 			c.collider_id = other ? other->get_instance_id() : ObjectID();
 			c.collider_velocity = other ? other->get_velocity_at_position(c.position) : Vector3();
-			c.local_shape = 0;
+			c.local_shape = rec_local;
 			c.collider_shape = rec_shape ? (int)reinterpret_cast<uintptr_t>(rec_shape->userData) : 0;
 			c.depth = rec_depth;
 			r_result->collision_count = 1;

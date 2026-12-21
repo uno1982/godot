@@ -16,7 +16,7 @@
 //                   rest take a Verlet step under gravity with damping, then
 //                   are pulled part of the way back to the target (animation
 //                   drive -- keeps the garment's authored shape).
-//   MODE_DISTANCE   one colour batch of distance constraints (structural +
+//   MODE_DISTANCE   one color batch of distance constraints (structural +
 //                   bending). Within a batch no two constraints share a
 //                   particle, so each thread can write its pair directly.
 //   MODE_HASH_CLEAR / MODE_HASH_INSERT / MODE_SELF / MODE_SELF_APPLY

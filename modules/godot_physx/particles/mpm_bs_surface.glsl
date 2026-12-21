@@ -10,7 +10,7 @@ layout(local_size_x = GROUP) in;
 
 // Per particle: poly6 SPH scatter of mass into surf_i (block-indexed, same
 // layout as the grid). Kernel radius is clamped so the reach fits a 3x3 block
-// neighbourhood -- a bigger particle still inflates the surface, just not past
+// neighborhood -- a bigger particle still inflates the surface, just not past
 // one extra block (edge erosion, tuned out by the iso level). surf_i is cleared
 // by the caller.
 void main() {
@@ -27,7 +27,7 @@ void main() {
 	int R = min(int(ceil(h / DX)) + 1, 4);
 	ivec3 base = ivec3(floor((x - ORIGIN) / DX));
 
-	// Resolve the block neighbourhood covering base-R .. base+R.
+	// Resolve the block neighborhood covering base-R .. base+R.
 	ivec3 lo_bc = (base - R) >> 2;
 	int kbs[27];
 	for (int a = 0; a < 3; a++) {

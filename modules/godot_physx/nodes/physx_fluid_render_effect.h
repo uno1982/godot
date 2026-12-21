@@ -74,7 +74,7 @@ public:
 		float depth_threshold = 0.04f; // a depth jump larger than this is an edge the smoothing keeps
 		float fade_thickness = 0.06f; // fluid thinner than this fades into the scene
 		int resolution_divisor = 2; // frame pixels per surface texel, each way (1, 2 or 4)
-		Color surface = Color(0, 0, 0, 0); // body colour (linear); a: opacity per meter of fluid, 0 = clear
+		Color surface = Color(0, 0, 0, 0); // body color (linear); a: opacity per meter of fluid, 0 = clear
 		float roughness = 0.05f; // of the surface, for Godot's lighting
 		// The splatted spheres overlap: their summed chords over this is the
 		// fluid's own thickness (a particle's volume over its sphere's).

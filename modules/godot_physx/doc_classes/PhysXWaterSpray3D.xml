@@ -4,7 +4,7 @@
 		Drives [GPUParticles3D] spray from a hull moving through a [PhysXWaterSurface3D].
 	</brief_description>
 	<description>
-		Add as a child of a [RigidBody3D] (a boat), and point its emitter lists at ordinary [GPUParticles3D] nodes: their look -- the droplet mesh, material, size, colour, gravity -- is authored in the editor as usual. This node only drives them from the body's motion, every physics tick:
+		Add as a child of a [RigidBody3D] (a boat), and point its emitter lists at ordinary [GPUParticles3D] nodes: their look -- the droplet mesh, material, size, color, gravity -- is authored in the editor as usual. This node only drives them from the body's motion, every physics tick:
 		- [member bow_emitters] spray while the hull moves through the water: their rate and launch speed rise with forward speed (from [member start_speed] to [member reference_speed]), and none where that part of the hull is out of the water ([member submerge_depth]).
 		- [member stern_emitters] spray with a sibling [PhysXBoat3D]'s propeller thrust, or [member propeller_thrust].
 		- [member slam_emitters] fire once (they should be [member GPUParticles3D.one_shot]) when the hull drops back onto the water faster than [member slam_speed], scaled with the impact, and emit [signal slammed].

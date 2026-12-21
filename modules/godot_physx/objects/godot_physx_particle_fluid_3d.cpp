@@ -136,7 +136,7 @@ struct GodotPhysXFluidIsosurface : public PxParticleSystemCallback {
 		ERR_FAIL_NULL(gpu);
 
 		// Moderately higher smoothing strength (default 0.5): the isosurface
-		// follows a neighbour-averaged position field so a disturbed pool's edge
+		// follows a neighbor-averaged position field so a disturbed pool's edge
 		// particles do not boil the surface. Too high and a thin spreading sheet
 		// of fluid gets averaged away instead of pooling out.
 		smoothing = gpu->createSmoothedPositionGenerator(cuda, p_max_particles, 0.65f);

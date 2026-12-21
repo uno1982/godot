@@ -657,7 +657,7 @@ void GodotPhysXSoftBody3D::read_back() {
 // Gauss-Seidel constraint ordering and the volume solve each leave a tiny,
 // undamped rigid-body component in the velocities every step. A soft body has
 // no angular damping to shed it, so a resting one slowly spins and wanders off.
-// Split the motion into its rigid part (centre-of-mass translation + rotation)
+// Split the motion into its rigid part (center-of-mass translation + rotation)
 // and its deformation part, and bleed the rigid part -- hard when the body is
 // nearly at rest, gently otherwise so a thrown blob can still tumble.
 void GodotPhysXSoftBody3D::_damp_rigid_drift() {

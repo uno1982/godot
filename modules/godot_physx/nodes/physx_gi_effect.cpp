@@ -107,7 +107,7 @@ layout(set = 0, binding = 9, std140) uniform Frame {
 	ivec4 probes; // x: count, y: candidates a texel weighs for its emissive sample
 	// What a ray that leaves the scene sees: the sky's radiance map (at its roughest level: x the level, a layer or a
 	// mip; y and z the map's border offset and scale; w its strength, 0: no sky map), turned by sky_x/y/z (the
-	// world-to-sky rotation's rows), or else a background colour (sky_flat).
+	// world-to-sky rotation's rows), or else a background color (sky_flat).
 	vec4 sky;
 	vec4 sky_x;
 	vec4 sky_y;
@@ -330,7 +330,7 @@ vec4 history_read(sampler2D t, ivec2 first, vec4 weights) {
 )";
 
 // The collision shapes the rays fall back on (bindings 4 and 5), and the light leaving them; spliced in at @WORLD@ by
-// the shaders that trace (which bind the depth and colour at 0 and 2).
+// the shaders that trace (which bind the depth and color at 0 and 2).
 const char *WORLD = R"(
 struct Primitive {
 	vec4 r0;
@@ -1004,7 +1004,7 @@ vec2 sky_oct(vec3 n) {
 )"
 					R"(
 // The light from the background a ray sees when it leaves the scene going along d: the sky (blurred, as many rays
-// average it), or the background colour.
+// average it), or the background color.
 vec3 background_light(vec3 d) {
 	if (f.sky.w <= 0.0) {
 		return f.sky_flat.rgb;
@@ -1890,7 +1890,7 @@ void main() {
 			vec2 fq = vec2(frame_pixel(q, f.sizes.zw));
 			vec3 nq = normalize(texelFetch(normal_tex, ivec2(fq), 0).xyz * 2.0 - 1.0);
 			vec4 cq = texelFetch(light_in, q, 0);
-			// Same plane: the neighbour's distance from this texel's tangent plane, against a tolerance growing with depth.
+			// Same plane: the neighbor's distance from this texel's tangent plane, against a tolerance growing with depth.
 			float plane = abs(dot(n, view_from_linear(fq, zq, f.proj_info) - pos));
 			float w = k[abs(x)] * k[abs(y)];
 			w *= exp(-plane / (0.02 + 0.01 * z));
@@ -1938,7 +1938,7 @@ layout(set = 0, binding = 13) uniform sampler2D diffuse_tex; // the filtered bou
 
 #define PROBE_SOURCES
 bool probe_source(vec3 x, vec3 n, int hit, out vec3 seen);
-// Whether this texel's ray may take its colour from a probe's capture: always on mirror-like surfaces, never past
+// Whether this texel's ray may take its color from a probe's capture: always on mirror-like surfaces, never past
 // a roughness of 0.25 (a blurred reflection doesn't show the texture, and the line-of-sight ray costs), picked at
 // random in between so the change is a blend rather than an edge.
 bool probe_texture = false;
@@ -2408,7 +2408,7 @@ void main() {
 		return;
 	}
 	if (debug == 5) {
-		// World position, one-metre bands: the floor at y = 0 should show a clean band edge at its surface.
+		// World position, one-meter bands: the floor at y = 0 should show a clean band edge at its surface.
 		vec3 w = (f.view_to_world * vec4(p, 1.0)).xyz;
 		imageStore(ambient_buffer, px, vec4(fract(w), 1.0));
 		return;
@@ -3077,8 +3077,8 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 	data.sun_color[1] = s.sun_color.g * exposure;
 	data.sun_color[2] = s.sun_color.b * exposure;
 	data.sun_color[3] = exposure;
-	// The ambient light every surface patch gets (the environment's ambient colour, when that's its source), and what a
-	// ray that leaves the scene sees: the sky, or the background colour (as Godot draws them, exposure included).
+	// The ambient light every surface patch gets (the environment's ambient color, when that's its source), and what a
+	// ray that leaves the scene sees: the sky, or the background color (as Godot draws them, exposure included).
 	RID sky_map;
 	{
 		RendererSceneRenderRD *scene_render = RendererSceneRenderRD::get_singleton();
@@ -3127,7 +3127,7 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 		sky_map = RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererSceneRenderRD::get_singleton()->is_using_radiance_octmap_array() ? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK : RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
 	}
 	// Traced + probes: the reflection probes Godot draws this frame (those whose box the view reaches) and have been
-	// captured. Their captures, in Godot's reflection atlas, colour the reflections' off-screen hits, and inside their box
+	// captured. Their captures, in Godot's reflection atlas, color the reflections' off-screen hits, and inside their box
 	// fill in what the rays don't give (misses, the cutoff's fade, rougher surfaces) as Godot's own probe would.
 	RID probe_atlas;
 	if (s.reflection_mode == 3) {

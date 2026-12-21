@@ -697,7 +697,7 @@ void PhysXSkinnedCloth3D::_try_build() {
 		}
 	}
 
-	// Max distance per render vertex: painted, vertex colour, or height ramp.
+	// Max distance per render vertex: painted, vertex color, or height ramp.
 	const PackedFloat32Array vertex_max = get_effective_max_distances();
 	ERR_FAIL_COND_MSG(vertex_max.size() != vcount, "PhysXSkinnedCloth3D: couldn't work out the max distances.");
 
@@ -761,7 +761,7 @@ void PhysXSkinnedCloth3D::_try_build() {
 		rest.set(p * 4 + 1, verts[v].y);
 		rest.set(p * 4 + 2, verts[v].z);
 		rest.set(p * 4 + 3, particle_max[p]);
-		// Strongest four influences, renormalised.
+		// Strongest four influences, renormalized.
 		int bi[4] = { 0, 0, 0, 0 };
 		float bw[4] = { 0, 0, 0, 0 };
 		for (int k = 0; k < per_vertex; k++) {
@@ -890,14 +890,14 @@ void PhysXSkinnedCloth3D::_try_build() {
 		}
 	}
 
-	// Colour the constraints so no two in a batch share a particle.
+	// Color the constraints so no two in a batch share a particle.
 	LocalVector<uint64_t> used;
 	used.resize(n);
 	for (uint64_t &u : used) {
 		u = 0;
 	}
-	LocalVector<int> colour;
-	colour.resize(cons.size());
+	LocalVector<int> color;
+	color.resize(cons.size());
 	int colors = 0;
 	for (uint32_t i = 0; i < cons.size(); i++) {
 		const uint64_t taken = used[cons[i].a] | used[cons[i].b];
@@ -905,7 +905,7 @@ void PhysXSkinnedCloth3D::_try_build() {
 		while (c < 63 && (taken & (1ull << c))) {
 			c++;
 		}
-		colour[i] = c;
+		color[i] = c;
 		used[cons[i].a] |= 1ull << c;
 		used[cons[i].b] |= 1ull << c;
 		colors = MAX(colors, c + 1);
@@ -919,7 +919,7 @@ void PhysXSkinnedCloth3D::_try_build() {
 		for (int c = 0; c < colors; c++) {
 			batch_offsets.set(c, write);
 			for (uint32_t i = 0; i < cons.size(); i++) {
-				if (colour[i] != c) {
+				if (color[i] != c) {
 					continue;
 				}
 				con_data.set(write * 4 + 0, bits_as_float((uint32_t)cons[i].a));

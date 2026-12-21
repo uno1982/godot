@@ -236,7 +236,7 @@ public:
 	void rt_set_foam(Ref<WaterSolverGPU> p_self, bool p_enabled, float p_choppiness, float p_threshold, float p_persistence, float p_shore_band, float p_shore_undertow);
 	void rt_set_swash(Ref<WaterSolverGPU> p_self, float p_run_up, float p_drain_speed, float p_dry_time);
 	void rt_reinit_spectrum(Ref<WaterSolverGPU> p_self, float p_wind_speed, Vector2 p_wind_direction, float p_wave_amplitude, float p_fetch);
-	// The ripple layer moved (a re-centre): its state + composed height zeroed in place -- the ocean, its textures and
+	// The ripple layer moved (a re-center): its state + composed height zeroed in place -- the ocean, its textures and
 	// every other buffer stay (see WaterSolver::recenter).
 	void rt_clear_ripples(Ref<WaterSolverGPU> p_self);
 	// New per-cell depths for the same grid, written into the depth textures in place: nothing is freed, and the

@@ -172,7 +172,7 @@ int GodotPhysXShape3D::source_face_index(uint32_t p_cooked_index, bool &r_back) 
 
 bool GodotPhysXShape3D::set_data(const Variant &p_data) {
 	// Godot sends a shape's data again when none of it changed: in debug builds CollisionShape3D::set_shape() gives
-	// the shape its debug colour, and that resends the data. The same faces, heights or points cook to the same mesh,
+	// the shape its debug color, and that resends the data. The same faces, heights or points cook to the same mesh,
 	// so keep the one already cooked rather than paying for the cook twice.
 	if ((geom_valid || type == PhysicsServer3D::SHAPE_SEPARATION_RAY) && data.get_type() == p_data.get_type() && data == p_data) {
 		return false;

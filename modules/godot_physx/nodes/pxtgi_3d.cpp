@@ -378,7 +378,7 @@ constexpr float SEE_THROUGH_OPACITY = 0.5f;
 // doesn't keep growing with textures long gone).
 HashMap<ObjectID, Color> texture_averages;
 
-// A texture's average colour (linear): a masked emission's overall glow.
+// A texture's average color (linear): a masked emission's overall glow.
 Color texture_average(const Ref<Texture2D> &p_texture) {
 	HashMap<ObjectID, Color> &known = texture_averages;
 	if (const Color *c = known.getptr(p_texture->get_instance_id())) {
@@ -464,7 +464,7 @@ Color material_glow(const Ref<Material> &p_material) {
 	return glow * material->get_emission_energy_multiplier() * (physical ? material->get_emission_intensity() : 1.0f);
 }
 
-// A light's colour times its strength, in the trace's units: Godot's light energy over pi (Godot scales a light by pi
+// A light's color times its strength, in the trace's units: Godot's light energy over pi (Godot scales a light by pi
 // without physical light units). With them, Godot scales it by its intensity instead: lux for the sun, lumens over 4 pi
 // for an omni light and over pi for a spot.
 Color light_strength(const Light3D *p_light) {
@@ -801,7 +801,7 @@ float mesh_opacity(const MeshInstance3D *p_mesh) {
 	return area_sum > 0.0f ? sum / area_sum : 1.0f;
 }
 
-// A mesh's albedo (the colors of the surfaces Godot can read the colour of, or that say it with a "pxtgi_albedo"
+// A mesh's albedo (the colors of the surfaces Godot can read the color of, or that say it with a "pxtgi_albedo"
 // Color in their metadata, averaged by their areas: a wall's thin trim colors it only as much as it covers) and the
 // light it gives off (its brightest surface: a lamp's housing and bulb are often one mesh). A "pxtgi_emission" Color
 // in the MeshInstance3D's own metadata stands for the whole mesh. The albedo's alpha is the mesh's opacity.
@@ -1178,7 +1178,7 @@ struct BuildItem {
 // The binned SAH split of p_items[p_from, p_to): 12 bins per axis over the centers, the split that minimizes both
 // sides' surface area times shape count; returns the split point (items partitioned), or p_from when the centers all
 // fall in one bin.
-uint32_t sah_split(LocalVector<BuildItem> &p_items, uint32_t p_from, uint32_t p_to, const AABB &p_centres) {
+uint32_t sah_split(LocalVector<BuildItem> &p_items, uint32_t p_from, uint32_t p_to, const AABB &p_centers) {
 	constexpr int BINS = 12;
 	auto area = [](const float *lo, const float *hi) {
 		const float x = hi[0] - lo[0];
@@ -1191,8 +1191,8 @@ uint32_t sah_split(LocalVector<BuildItem> &p_items, uint32_t p_from, uint32_t p_
 	int best_axis = -1;
 	int best_bin = 0;
 	for (int axis = 0; axis < 3; axis++) {
-		const float lo = p_centres.position[axis];
-		const float extent = p_centres.size[axis];
+		const float lo = p_centers.position[axis];
+		const float extent = p_centers.size[axis];
 		if (extent <= 1e-6f) {
 			continue;
 		}
@@ -1258,8 +1258,8 @@ uint32_t sah_split(LocalVector<BuildItem> &p_items, uint32_t p_from, uint32_t p_
 	if (best_axis < 0) {
 		return p_from;
 	}
-	const float lo = p_centres.position[best_axis];
-	const float scale = BINS / p_centres.size[best_axis];
+	const float lo = p_centers.position[best_axis];
+	const float scale = BINS / p_centers.size[best_axis];
 	BuildItem *mid = std::partition(p_items.ptr() + p_from, p_items.ptr() + p_to, [&](const BuildItem &it) {
 		return MIN(int((it.center[best_axis] - lo) * scale), BINS - 1) < best_bin;
 	});
@@ -1270,7 +1270,7 @@ uint32_t sah_split(LocalVector<BuildItem> &p_items, uint32_t p_from, uint32_t p_
 // left child right after it), the primitives in leaf order. Never deeper than 15 levels (the shader's walk keeps a
 // 16-entry stack): a node that deep is a leaf.
 int build_bvh(LocalVector<BuildItem> &p_items, uint32_t p_from, uint32_t p_to, const float *p_source, LocalVector<float> &r_nodes, LocalVector<float> &r_primitives, LocalVector<int> &r_order, uint32_t p_max_leaf, int p_depth = 0) {
-	// The node's bounds and its shapes' centres' bounds, by plain min / max.
+	// The node's bounds and its shapes' centers' bounds, by plain min / max.
 	Vector3 lo = p_items[p_from].lo;
 	Vector3 hi = p_items[p_from].hi;
 	Vector3 c_lo = p_items[p_from].center;

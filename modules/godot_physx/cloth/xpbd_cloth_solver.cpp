@@ -41,6 +41,10 @@ void XPBDClothSolver::clear() {
 	base_inv_mass.clear();
 	pinned.clear();
 	pin_target.clear();
+	pin_from.clear();
+	contact.clear();
+	contact_point.clear();
+	contact_normal.clear();
 	constraints.clear();
 	indices.clear();
 	cols = 0;
@@ -223,6 +227,13 @@ void XPBDClothSolver::_finalize() {
 	base_inv_mass.resize(n);
 	pinned.resize(n);
 	pin_target.resize(n);
+	pin_from.resize(n);
+	contact.resize(n);
+	contact_point.resize(n);
+	contact_normal.resize(n);
+	for (int i = 0; i < n; i++) {
+		contact[i] = 0;
+	}
 
 	// Vertex mass from the surrounding triangle area * areal density.
 	LocalVector<float> mass;
@@ -352,9 +363,29 @@ void XPBDClothSolver::clear_pin_target(int p_vertex) {
 	pin_target[p_vertex] = Vector3(NAN, NAN, NAN);
 }
 
+void XPBDClothSolver::clear_contacts() {
+	for (uint32_t i = 0; i < contact.size(); i++) {
+		contact[i] = 0;
+	}
+}
+
+void XPBDClothSolver::set_contact(int p_vertex, const Vector3 &p_point, const Vector3 &p_normal) {
+	if (p_vertex < 0 || p_vertex >= (int)contact.size()) {
+		return;
+	}
+	contact[p_vertex] = 1; // 2 once a substep holds the vertex against it
+	contact_point[p_vertex] = p_point;
+	contact_normal[p_vertex] = p_normal;
+}
+
 void XPBDClothSolver::_apply_aero(float p_dt, const Vector3 &p_wind) {
 	if (settings.drag <= 0.0f && settings.lift <= 0.0f) {
 		return;
+	}
+	const int n = positions.size();
+	aero_dv.resize(n);
+	for (int i = 0; i < n; i++) {
+		aero_dv[i] = Vector3();
 	}
 	for (int t = 0; t + 2 < (int)indices.size(); t += 3) {
 		const int a = indices[t];
@@ -367,19 +398,30 @@ void XPBDClothSolver::_apply_aero(float p_dt, const Vector3 &p_wind) {
 		if (twice_area < 1.0e-9f) {
 			continue;
 		}
-		const Vector3 n = cr / twice_area;
+		const Vector3 nrm = cr / twice_area;
 		const float area = 0.5f * twice_area;
 		const Vector3 v_tri = (velocities[a] + velocities[b] + velocities[c]) / 3.0f;
 		const Vector3 rel = p_wind - v_tri;
-		const float vn = n.dot(rel);
-		const Vector3 tangential = rel - n * vn;
+		const float vn = nrm.dot(rel);
+		const Vector3 tangential = rel - nrm * vn;
 		// Drag pushes along the normal in proportion to how square-on the flow is;
 		// lift nudges along the in-plane flow so slack cloth ripples.
-		const Vector3 force = n * (settings.drag * area * vn * Math::abs(vn)) + tangential * (settings.lift * area * Math::abs(vn));
+		const Vector3 force = nrm * (settings.drag * area * vn * Math::abs(vn)) + tangential * (settings.lift * area * Math::abs(vn));
 		const Vector3 impulse = force * (p_dt / 3.0f);
-		velocities[a] += impulse * inv_mass[a];
-		velocities[b] += impulse * inv_mass[b];
-		velocities[c] += impulse * inv_mass[c];
+		aero_dv[a] += impulse * inv_mass[a];
+		aero_dv[b] += impulse * inv_mass[b];
+		aero_dv[c] += impulse * inv_mass[c];
+	}
+	// Explicit drag on a light, fast vertex overshoots, flips its velocity and grows each step:
+	// the air may slow a vertex to its own speed, not past it.
+	for (int i = 0; i < n; i++) {
+		Vector3 dv = aero_dv[i];
+		const float rel = (p_wind - velocities[i]).length();
+		const float mag = dv.length();
+		if (mag > rel && mag > 0.0f) {
+			dv *= rel / mag;
+		}
+		velocities[i] += dv;
 	}
 }
 
@@ -394,14 +436,20 @@ void XPBDClothSolver::step(float p_dt, const Vector3 &p_gravity, const Vector3 &
 
 	_apply_aero(p_dt, p_wind);
 
+	for (int i = 0; i < n; i++) {
+		pin_from[i] = positions[i];
+	}
+
 	for (int s = 0; s < substeps; s++) {
 		// Integrate.
+		const float pin_t = (float)(s + 1) / (float)substeps;
 		for (int i = 0; i < n; i++) {
 			prev[i] = positions[i];
 			if (inv_mass[i] == 0.0f) {
 				const Vector3 &target = pin_target[i];
 				if (!Math::is_nan(target.x)) {
-					positions[i] = target; // snap the pin to its anchor
+					// Move the pin to its anchor at its own speed: a jump in the first substep flings its neighbors.
+					positions[i] = pin_from[i].lerp(target, pin_t);
 				}
 				continue;
 			}
@@ -434,6 +482,18 @@ void XPBDClothSolver::step(float p_dt, const Vector3 &p_gravity, const Vector3 &
 
 		// Optional closed-mesh volume/pressure constraint (soft bodies).
 		_solve_volume(sdt);
+
+		// Contact planes: keep each vertex on the outside of the surface it touched at the start of the step.
+		for (int i = 0; i < n; i++) {
+			if (!contact[i] || inv_mass[i] == 0.0f) {
+				continue;
+			}
+			const float d = (positions[i] - contact_point[i]).dot(contact_normal[i]) - contact_radius;
+			if (d < 0.0f) {
+				positions[i] -= contact_normal[i] * d;
+				contact[i] = 2; // touching
+			}
+		}
 
 		// Update velocities from the constrained motion.
 		const float inv_sdt = 1.0f / sdt;

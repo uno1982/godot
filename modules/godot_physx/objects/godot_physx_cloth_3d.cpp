@@ -127,6 +127,20 @@ void GodotPhysXCloth3D::set_params(float p_thickness, float p_density, float p_s
 	}
 }
 
+void GodotPhysXCloth3D::set_max_speed(float p_max_speed) {
+	max_speed = MAX(p_max_speed, 0.0f);
+	if (surface) {
+		surface->setMaxLinearVelocity(max_speed > 0.0f ? max_speed : 1.0e16f); // above 1e15 is "no limit"
+	}
+}
+
+void GodotPhysXCloth3D::set_iterations(int p_iterations) {
+	iterations = CLAMP(p_iterations, 1, 255);
+	if (surface) {
+		surface->setSolverIterationCounts((PxU32)iterations);
+	}
+}
+
 void GodotPhysXCloth3D::_apply_material() {
 	if (!material || !surface) {
 		return;
@@ -199,7 +213,8 @@ bool GodotPhysXCloth3D::_cook_and_create(const Vector<Vector3> &p_positions, con
 	surface->attachShape(*shape);
 	surface->setDeformableBodyFlag(PxDeformableBodyFlag::eDISABLE_SELF_COLLISION, true);
 	surface->setSelfCollisionFilterDistance(thickness * 2.5f);
-	surface->setMaxLinearVelocity(500.0f);
+	surface->setMaxLinearVelocity(max_speed > 0.0f ? max_speed : 1.0e16f);
+	surface->setSolverIterationCounts((PxU32)iterations);
 
 	scene->addActor(*surface);
 
@@ -275,6 +290,9 @@ void GodotPhysXCloth3D::build(const Vector<Vector3> &p_positions, const Vector<i
 	}
 }
 
+// Seconds a deformable surface stays awake after its pins change (PhysX's own default wake counter).
+static constexpr float CLOTH_WAKE_SECONDS = 0.4f;
+
 void GodotPhysXCloth3D::set_pinned(const Vector<int32_t> &p_pinned_indices) {
 	if (!surface || pinned.is_empty()) {
 		return;
@@ -299,6 +317,7 @@ void GodotPhysXCloth3D::set_pinned(const Vector<int32_t> &p_pinned_indices) {
 	if (simulated_once) {
 		Ext::PxCudaHelpersExt::copyHToD(*cuda, surface->getPositionInvMassBufferD(), hp, vertex_count);
 		surface->markDirty(PxDeformableSurfaceDataFlag::ePOSITION_INVMASS);
+		surface->setWakeCounter(CLOTH_WAKE_SECONDS); // a sleeping surface ignores the new masses
 	} else {
 		PxDeformableSurfaceExt::copyToDevice(*surface, PxDeformableSurfaceDataFlag::ePOSITION_INVMASS, vertex_count, hp, hv, nullptr);
 	}
@@ -323,20 +342,30 @@ void GodotPhysXCloth3D::apply_wind(const Vector3 &p_wind, float p_drag, float p_
 	// any moving pins, and push both back to the device.
 	PxVec4 *hp = static_cast<PxVec4 *>(host_pos);
 	PxVec4 *hv = static_cast<PxVec4 *>(host_vel);
+	// A pinned vertex is not teleported to its target: the solver moves every vertex by its velocity in each
+	// substep, pinned ones included, so a velocity that reaches the target over this step carries it there
+	// smoothly. A jump before the first substep would fling its neighbors apart.
 	bool moved_pin = false;
+	const float inv_dt = 1.0f / p_dt;
 	for (uint32_t i = 0; i < vertex_count; i++) {
-		if (pinned[i] && !Math::is_nan((float)pin_target[i].x)) {
-			const Vector3 &t = pin_target[i];
-			hp[i].x = t.x;
-			hp[i].y = t.y;
-			hp[i].z = t.z;
-			hv[i] = PxVec4(0.0f);
-			moved_pin = true;
+		if (!pinned[i]) {
+			continue;
 		}
+		if (Math::is_nan((float)pin_target[i].x)) {
+			hv[i] = PxVec4(0.0f); // held where it is
+			continue;
+		}
+		const Vector3 &t = pin_target[i];
+		hv[i] = PxVec4((t.x - hp[i].x) * inv_dt, (t.y - hp[i].y) * inv_dt, (t.z - hp[i].z) * inv_dt, 0.0f);
+		moved_pin = true;
 	}
 
 	if ((p_drag > 0.0f || p_lift > 0.0f) && p_wind.length_squared() >= 0.0f) {
 		const PxVec3 wind = to_px(p_wind);
+		aero_dv.resize(vertex_count);
+		for (uint32_t i = 0; i < vertex_count; i++) {
+			aero_dv[i] = Vector3();
+		}
 		for (uint32_t t = 0; t + 2 < indices.size(); t += 3) {
 			const uint32_t a = indices[t];
 			const uint32_t b = indices[t + 1];
@@ -358,19 +387,28 @@ void GodotPhysXCloth3D::apply_wind(const Vector3 &p_wind, float p_drag, float p_
 			const PxVec3 force = n * (p_drag * area * vn * PxAbs(vn)) + tangential * (p_lift * area * PxAbs(vn));
 			const PxVec3 dv = force * (p_dt / 3.0f);
 			for (uint32_t vi : { a, b, c }) {
-				const float w = hp[vi].w;
-				hv[vi].x += dv.x * w;
-				hv[vi].y += dv.y * w;
-				hv[vi].z += dv.z * w;
+				aero_dv[vi] += Vector3(dv.x, dv.y, dv.z) * hp[vi].w;
 			}
+		}
+		// Explicit drag on a light, fast vertex overshoots, flips its velocity and grows each step until it is
+		// NaN: the air may slow a vertex to its own speed, not past it.
+		for (uint32_t i = 0; i < vertex_count; i++) {
+			Vector3 dv = aero_dv[i];
+			const float rel = (wind - hv[i].getXYZ()).magnitude();
+			const float mag = dv.length();
+			if (mag > rel && mag > 0.0f) {
+				dv *= rel / mag;
+			}
+			hv[i].x += dv.x;
+			hv[i].y += dv.y;
+			hv[i].z += dv.z;
 		}
 	}
 
 	Ext::PxCudaHelpersExt::copyHToD(*cuda, surface->getVelocityBufferD(), hv, vertex_count);
 	surface->markDirty(PxDeformableSurfaceDataFlag::eVELOCITY);
 	if (moved_pin) {
-		Ext::PxCudaHelpersExt::copyHToD(*cuda, surface->getPositionInvMassBufferD(), hp, vertex_count);
-		surface->markDirty(PxDeformableSurfaceDataFlag::ePOSITION_INVMASS);
+		surface->setWakeCounter(CLOTH_WAKE_SECONDS);
 	}
 }
 
@@ -423,6 +461,14 @@ void GodotPhysXCloth3D::set_space(GodotPhysXSpace3D *p_space) {
 	if (space) {
 		space->register_cloth(this);
 	}
+}
+
+void GodotPhysXCloth3D::set_iterations(int p_iterations) {
+	iterations = CLAMP(p_iterations, 1, 255);
+}
+
+void GodotPhysXCloth3D::set_max_speed(float p_max_speed) {
+	max_speed = MAX(p_max_speed, 0.0f);
 }
 
 void GodotPhysXCloth3D::set_params(float p_thickness, float p_density, float p_stretch, float p_bend, float p_damping, uint32_t p_collision_mask) {

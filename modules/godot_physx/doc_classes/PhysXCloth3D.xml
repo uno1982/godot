@@ -5,11 +5,18 @@
 	</brief_description>
 	<description>
 		Simulates a rectangular grid (or a supplied triangle mesh) as cloth and draws the result as an [ArrayMesh]. The simulation runs on a built-in extended position-based-dynamics (XPBD) solver on the CPU, so it works on any platform; the GPU deformable-surface path is used when the PhysX backend has GPU support available.
-		The cloth collides with the rest of the physics world through [PhysicsDirectSpaceState3D] queries (independent of which 3D physics engine is active) and reacts to the wind of an [Area3D] assigned to [member wind_area]. Fix parts of the cloth in place with [member pin_mode], [member pinned_vertices] or a moving [member anchor_path].
+		The cloth collides with the rest of the physics world through [PhysicsDirectSpaceState3D] queries (independent of which 3D physics engine is active) and reacts to the wind of an [Area3D] assigned to [member wind_area]. Fix parts of the cloth in place with [member pin_mode], [member pinned_vertices] or a moving [member anchor_path]. At runtime, [method grab] lets a node pick up part of the cloth and carry it; [PhysXClothGrabber3D] does this as a node.
 	</description>
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="get_grabbed_vertices" qualifiers="const">
+			<return type="PackedInt32Array" />
+			<param index="0" name="node" type="Node3D" />
+			<description>
+				Returns the indices of the vertices [param node] holds, or an empty array when it holds none.
+			</description>
+		</method>
 		<method name="get_pinned_positions" qualifiers="const">
 			<return type="PackedVector3Array" />
 			<description>
@@ -22,10 +29,44 @@
 				Returns the number of simulated vertices.
 			</description>
 		</method>
+		<method name="get_vertex_positions" qualifiers="const">
+			<return type="PackedVector3Array" />
+			<description>
+				Where the cloth's vertices are now, in world space (empty before the cloth is built). For picking a spot on the cloth (the vertex nearest a mouse ray, to [method grab] there) and the like.
+			</description>
+		</method>
+		<method name="grab">
+			<return type="int" />
+			<param index="0" name="node" type="Node3D" />
+			<param index="1" name="radius" type="float" />
+			<description>
+				Makes [param node] hold the free vertices that are currently within [param radius] meters of its origin: they keep their offset in the node's space and follow its position and rotation each physics step until [method release]. Vertices that are already pinned or held by another node are left alone. Returns the number of vertices taken (0 if none were in reach). Grabbing again with the same node replaces its previous grab.
+				Grabs are dropped when the cloth is reset or rebuilt, and when [param node] is freed.
+				[codeblock]
+				# Pick the sheet up where the mouse ray hit it, carry it with the hand, let go.
+				$Sheet.grab($Hand, 0.1)
+				# ...
+				$Sheet.release($Hand)
+				[/codeblock]
+			</description>
+		</method>
 		<method name="is_gpu_accelerated" qualifiers="const">
 			<return type="bool" />
 			<description>
 				Returns [code]true[/code] when the GPU deformable-surface path is in use rather than the CPU XPBD fallback.
+			</description>
+		</method>
+		<method name="release">
+			<return type="void" />
+			<param index="0" name="node" type="Node3D" />
+			<description>
+				Lets go of the vertices [param node] holds (see [method grab]). They fall freely from where they are.
+			</description>
+		</method>
+		<method name="release_all">
+			<return type="void" />
+			<description>
+				Lets go of every grab.
 			</description>
 		</method>
 		<method name="reset">
@@ -72,6 +113,9 @@
 		<member name="lift" type="float" setter="set_lift" getter="get_lift" default="0.2">
 			Sideways push from air flowing across a triangle, which makes slack cloth ripple.
 		</member>
+		<member name="max_speed" type="float" setter="set_max_speed" getter="get_max_speed" default="50.0">
+			Highest speed, in m/s, any free vertex may reach; 0 removes the limit. Swinging or yanking the cloth fast (by [member anchor_path], a pin or [method grab]) loads it far harder than gravity does, and without a limit the solver can turn that load into runaway speeds that tear the sheet apart. Pinned and grabbed vertices are not limited: they always follow their target.
+		</member>
 		<member name="pin_mode" type="int" setter="set_pin_mode" getter="get_pin_mode" enum="PhysXCloth3D.PinMode" default="1">
 			A quick way to fix an edge or the corners of a generated grid in place.
 		</member>
@@ -94,7 +138,7 @@
 			Resistance to stretching along the weave, from 0 (elastic) to 1 (inextensible).
 		</member>
 		<member name="substeps" type="int" setter="set_substeps" getter="get_substeps" default="12">
-			Solver substeps per physics tick. More substeps make stiff cloth more stable at some CPU cost.
+			Solver substeps per physics tick, on either solver (on the GPU path they are the deformable surface's position iterations). More substeps let the cloth hold its length under load and keep stiff cloth stable, at some cost.
 		</member>
 		<member name="wind" type="Vector3" setter="set_wind" getter="get_wind" default="Vector3(0, 0, 0)">
 			A constant world-space air velocity, added on top of any [member wind_area].

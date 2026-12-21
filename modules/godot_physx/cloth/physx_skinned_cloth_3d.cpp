@@ -30,6 +30,7 @@
 
 #include "physx_skinned_cloth_3d.h"
 
+#include "cloth_editor_preview.h"
 #include "cloth_wind.h"
 
 #include "core/config/engine.h"
@@ -148,6 +149,15 @@ void put_mat4(float *r_dst, const Transform3D &p_t) {
 	r_dst[15] = 1.0f;
 }
 
+Transform3D get_mat4(const float *p_src) {
+	Transform3D t;
+	for (int c = 0; c < 3; c++) {
+		t.basis.set_column(c, Vector3(p_src[c * 4 + 0], p_src[c * 4 + 1], p_src[c * 4 + 2]));
+	}
+	t.origin = Vector3(p_src[12], p_src[13], p_src[14]);
+	return t;
+}
+
 } // namespace
 
 void PhysXSkinnedCloth3D::_bind_methods() {
@@ -216,6 +226,19 @@ void PhysXSkinnedCloth3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_body_capsules", "capsules"), &PhysXSkinnedCloth3D::set_body_capsules);
 	ClassDB::bind_method(D_METHOD("set_collision_radius_scale", "scale"), &PhysXSkinnedCloth3D::set_collision_radius_scale);
 	ClassDB::bind_method(D_METHOD("get_collision_radius_scale"), &PhysXSkinnedCloth3D::get_collision_radius_scale);
+	ClassDB::bind_method(D_METHOD("set_attachments", "attachments"), &PhysXSkinnedCloth3D::set_attachments);
+	ClassDB::bind_method(D_METHOD("get_attachments"), &PhysXSkinnedCloth3D::get_attachments);
+	ClassDB::bind_method(D_METHOD("set_attachment_radius", "radius"), &PhysXSkinnedCloth3D::set_attachment_radius);
+	ClassDB::bind_method(D_METHOD("get_attachment_radius"), &PhysXSkinnedCloth3D::get_attachment_radius);
+	ClassDB::bind_method(D_METHOD("set_attachment_reach", "reach"), &PhysXSkinnedCloth3D::set_attachment_reach);
+	ClassDB::bind_method(D_METHOD("get_attachment_reach"), &PhysXSkinnedCloth3D::get_attachment_reach);
+	ClassDB::bind_method(D_METHOD("get_attached_particles", "attachment"), &PhysXSkinnedCloth3D::get_attached_particles);
+	ClassDB::bind_method(D_METHOD("grab", "node", "radius"), &PhysXSkinnedCloth3D::grab);
+	ClassDB::bind_method(D_METHOD("release", "node"), &PhysXSkinnedCloth3D::release);
+	ClassDB::bind_method(D_METHOD("release_all"), &PhysXSkinnedCloth3D::release_all);
+	ClassDB::bind_method(D_METHOD("get_grabbed_particles", "node"), &PhysXSkinnedCloth3D::get_grabbed_particles);
+	ClassDB::bind_method(D_METHOD("get_particle_positions"), &PhysXSkinnedCloth3D::get_particle_positions);
+	ClassDB::bind_method(D_METHOD("limit_grab_position", "node", "position"), &PhysXSkinnedCloth3D::limit_grab_position);
 	ClassDB::bind_method(D_METHOD("set_simulating", "simulating"), &PhysXSkinnedCloth3D::set_simulating);
 	ClassDB::bind_method(D_METHOD("is_simulating"), &PhysXSkinnedCloth3D::is_simulating);
 	ClassDB::bind_method(D_METHOD("rebuild"), &PhysXSkinnedCloth3D::rebuild);
@@ -240,6 +263,10 @@ void PhysXSkinnedCloth3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "damping", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_damping", "get_damping");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "thickness", PROPERTY_HINT_RANGE, "0,0.1,0.001,suffix:m"), "set_thickness", "get_thickness");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "simulating"), "set_simulating", "is_simulating");
+	ADD_GROUP("Attachments", "");
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "attachments", PROPERTY_HINT_TYPE_STRING, vformat("%s/%s:%s", Variant::NODE_PATH, PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Node3D")), "set_attachments", "get_attachments");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "attachment_radius", PROPERTY_HINT_RANGE, "0.001,0.25,0.001,or_greater,suffix:m"), "set_attachment_radius", "get_attachment_radius");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "attachment_reach", PROPERTY_HINT_RANGE, "0,3,0.01,or_greater,suffix:m"), "set_attachment_reach", "get_attachment_reach");
 	ADD_GROUP("Collision", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "collide_with_body"), "set_collide_with_body", "get_collide_with_body");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "use_physical_bones"), "set_use_physical_bones", "get_use_physical_bones");
@@ -268,12 +295,29 @@ void PhysXSkinnedCloth3D::_notification(int p_what) {
 		case NOTIFICATION_ENTER_TREE: {
 			// Built on the next process tick, once siblings (the skeleton, the
 			// source mesh) are in the tree too. Re-adding the node rebuilds it.
+			set_process_internal(true);
 			if (!Engine::get_singleton()->is_editor_hint()) {
-				set_process_internal(true);
 				build_pending = true;
 			}
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
+			if (Engine::get_singleton()->is_editor_hint()) {
+				// In the editor only while the cloth preview runs: built when it starts, again on Reset; when it stops,
+				// back to the plain skinned garment.
+				if (!PhysXClothEditorPreview::is_running()) {
+					if (preview_started) {
+						preview_started = false;
+						build_pending = false;
+						_clear();
+					}
+					break;
+				}
+				if (!preview_started || preview_resets != PhysXClothEditorPreview::resets) {
+					preview_started = true;
+					preview_resets = PhysXClothEditorPreview::resets;
+					build_pending = true;
+				}
+			}
 			if (build_pending) {
 				_try_build();
 			}
@@ -295,6 +339,20 @@ void PhysXSkinnedCloth3D::_notification(int p_what) {
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
 			_clear();
+			preview_started = false;
+		} break;
+		case NOTIFICATION_EDITOR_PRE_SAVE: {
+			// The preview hides the source mesh (its visibility or a surface material, both saved): shown for the save.
+			MeshInstance3D *source = ObjectDB::get_instance<MeshInstance3D>(source_id);
+			if (built && source != nullptr) {
+				_unhide_source(source);
+			}
+		} break;
+		case NOTIFICATION_EDITOR_POST_SAVE: {
+			MeshInstance3D *source = ObjectDB::get_instance<MeshInstance3D>(source_id);
+			if (built && source != nullptr) {
+				_hide_source(source);
+			}
 		} break;
 	}
 }
@@ -424,6 +482,18 @@ void PhysXSkinnedCloth3D::_clear() {
 	built = false;
 	particle_count = 0;
 	vertex_particles.clear();
+	attachment_ids.clear();
+	attached_particles.clear();
+	attachment_xforms.clear();
+	for (Grab &g : grabs) {
+		g = Grab();
+	}
+	for (PackedFloat32Array *a : { &base_rest, &base_rest_normals, &base_skin_w, &live_rest, &live_rest_normals, &live_skin_w, &relax, &base_tethers }) {
+		a->clear();
+	}
+	base_skin_idx.clear();
+	live_skin_idx.clear();
+	relaxing = false;
 }
 
 bool PhysXSkinnedCloth3D::_find_physical_bone_shapes(Skeleton3D *p_skeleton) {
@@ -836,6 +906,104 @@ void PhysXSkinnedCloth3D::_try_build() {
 		}
 	}
 
+	// Attachments: the particles within attachment_radius of each node, where the animation has them now, take the node
+	// as their only bone -- one more skinning matrix after the skin binds', set to the node's transform every frame
+	// (_place_capture) -- with their offset to it as it is now, and follow it exactly (max distance 0). The rest of the
+	// cloth hangs from them as from any pinned particle (its tethers included). A particle near two nodes goes to the first.
+	attachment_ids.clear();
+	attached_particles.clear();
+	attachment_xforms.clear();
+	if (!attachments.is_empty()) {
+		const Transform3D skeleton_global = skeleton->get_global_transform();
+		const int bone_count = skeleton->get_bone_count();
+		LocalVector<Transform3D> now;
+		now.resize(bind_bones.size());
+		for (int j = 0; j < bind_bones.size(); j++) {
+			const int bone = bind_bones[j];
+			now[j] = skeleton_global * (bone >= 0 && bone < bone_count ? skeleton->get_bone_global_pose(bone) : Transform3D()) * bind_poses[j];
+		}
+		Vector<uint8_t> taken;
+		taken.resize(n);
+		taken.fill(0);
+		for (int a = 0; a < attachments.size(); a++) {
+			Node3D *node = Object::cast_to<Node3D>(get_node_or_null(attachments[a]));
+			if (node == nullptr) {
+				WARN_PRINT(vformat("PhysXSkinnedCloth3D: attachment %d (%s) isn't a Node3D; ignored.", a, String(attachments[a])));
+				continue;
+			}
+			const Transform3D node_xform = node->get_global_transform();
+			const Transform3D to_node = node_xform.affine_inverse();
+			const int bone_index = bind_bones.size() + attachment_ids.size();
+			PackedInt32Array held;
+			for (int p = 0; p < n; p++) {
+				if (taken[p]) {
+					continue;
+				}
+				const Vector3 v(rest[p * 4], rest[p * 4 + 1], rest[p * 4 + 2]);
+				const Vector3 nn(rest_normals[p * 4], rest_normals[p * 4 + 1], rest_normals[p * 4 + 2]);
+				Vector3 world;
+				Vector3 world_normal;
+				for (int k = 0; k < 4; k++) {
+					const float w = skin_w[p * 4 + k];
+					const int j = skin_idx[p * 4 + k];
+					if (w > 0.0f && j < (int)now.size()) {
+						world += now[j].xform(v) * w;
+						world_normal += now[j].basis.xform(nn) * w;
+					}
+				}
+				if (world.distance_to(node_xform.origin) > attachment_radius) {
+					continue;
+				}
+				const Vector3 local = to_node.xform(world);
+				const Vector3 local_normal = to_node.basis.xform(world_normal).normalized();
+				for (int k = 0; k < 3; k++) {
+					rest.set(p * 4 + k, local[k]);
+					rest_normals.set(p * 4 + k, local_normal[k]);
+				}
+				rest.set(p * 4 + 3, 0.0f);
+				particle_max.set(p, 0.0f);
+				for (int k = 0; k < 4; k++) {
+					skin_idx.set(p * 4 + k, k == 0 ? bone_index : 0);
+					skin_w.set(p * 4 + k, k == 0 ? 1.0f : 0.0f);
+				}
+				taken.write[p] = 1;
+				held.push_back(p);
+			}
+			if (held.is_empty()) {
+				WARN_PRINT(vformat("PhysXSkinnedCloth3D: attachment %s holds no particle (none within %.3f m of it).", node->get_name(), attachment_radius));
+			}
+			attachment_ids.push_back(node->get_instance_id());
+			attached_particles.push_back(held);
+			attachment_xforms.push_back(node_xform);
+		}
+		// Around what's held, the cloth hangs from the hold rather than from the animation: lifted past its max distances
+		// it would stop at them and stretch away from the held patch. Free particles within attachment_reach of a held
+		// one get far more room, back to their own max distance at the reach's edge.
+		LocalVector<int> all_held;
+		for (const PackedInt32Array &h : attached_particles) {
+			for (int p : h) {
+				all_held.push_back(p);
+			}
+		}
+		if (!all_held.is_empty() && attachment_reach > 0.0f) {
+			for (int p = 0; p < n; p++) {
+				if (taken[p] || particle_max[p] <= 0.0f) {
+					continue; // held, or pinned to the animation: stays so
+				}
+				float nearest = 1e30f;
+				for (int q : all_held) {
+					nearest = MIN(nearest, shaped[p].distance_to(shaped[q]));
+				}
+				if (nearest >= attachment_reach) {
+					continue;
+				}
+				const float f = 1.0f - nearest / attachment_reach;
+				particle_max.set(p, particle_max[p] + 10.0f * f * f);
+				rest.set(p * 4 + 3, particle_max[p]);
+			}
+		}
+	}
+
 	// Triangles in particle indices; edges with their opposite corners.
 	LocalVector<Vector3i> tris;
 	for (int t = 0; t + 2 < indices.size(); t += 3) {
@@ -1006,8 +1174,23 @@ void PhysXSkinnedCloth3D::_try_build() {
 		solver = nullptr;
 		ERR_FAIL_MSG("PhysXSkinnedCloth3D: no RenderingDevice -- compute cloth needs a GPU renderer.");
 	}
-	solver->build(rest, rest_normals, skin_idx, skin_w, con_data, batch_offsets, tethers, adj_offsets, adj_pairs, bind_bones.size());
+	solver->build(rest, rest_normals, skin_idx, skin_w, con_data, batch_offsets, tethers, adj_offsets, adj_pairs, bind_bones.size() + attachment_ids.size() + MAX_GRABS);
 	particle_count = n;
+	base_rest = rest;
+	base_rest_normals = rest_normals;
+	base_skin_idx = skin_idx;
+	base_skin_w = skin_w;
+	live_rest = rest;
+	live_rest_normals = rest_normals;
+	live_skin_idx = skin_idx;
+	live_skin_w = skin_w;
+	relax.resize(n);
+	relax.fill(0.0f);
+	relaxing = false;
+	base_tethers = tethers;
+	for (Grab &g : grabs) {
+		g = Grab();
+	}
 
 	// Render copy: same surface, no skinning, CUSTOM0.x = particle index.
 	Array render_arrays;
@@ -1068,7 +1251,8 @@ void PhysXSkinnedCloth3D::_try_build() {
 	for (int i = 0; i < vertex_max.size(); i++) {
 		largest = MAX(largest, vertex_max[i]);
 	}
-	render_instance->set_custom_aabb(source->get_aabb().grow(largest + 0.25f));
+	render_margin = largest + 0.25f;
+	render_instance->set_custom_aabb(source->get_aabb().grow(render_margin));
 	render_instance_id = render_instance->get_instance_id();
 	_hide_source(source);
 
@@ -1126,10 +1310,25 @@ void PhysXSkinnedCloth3D::_capture_pose(Skeleton3D *p_skeleton) {
 // The captured pose where the skeleton is now, then the colliders from it.
 void PhysXSkinnedCloth3D::_place_capture(Skeleton3D *p_skeleton) {
 	skeleton_xform = p_skeleton->get_global_transform_interpolated();
-	captured_bones.resize(MAX(captured_poses.size(), 1) * 16);
+	captured_bones.resize((bind_bones.size() + attachment_ids.size() + MAX_GRABS) * 16);
 	float *bw = captured_bones.ptrw();
 	for (int j = 0; j < captured_poses.size(); j++) {
 		put_mat4(bw + j * 16, skeleton_xform * captured_poses[j]);
+	}
+	// The attachments' nodes where they're drawn (a freed one stays where it was last).
+	for (int a = 0; a < attachment_ids.size(); a++) {
+		Node3D *node = ObjectDB::get_instance<Node3D>(attachment_ids[a]);
+		if (node != nullptr && node->is_inside_tree()) {
+			attachment_xforms.write[a] = node->get_global_transform_interpolated();
+		}
+		put_mat4(bw + (bind_bones.size() + a) * 16, attachment_xforms[a]);
+	}
+	for (int g = 0; g < MAX_GRABS; g++) {
+		Node3D *node = ObjectDB::get_instance<Node3D>(grabs[g].node);
+		if (node != nullptr && node->is_inside_tree() && !grabs[g].particles.is_empty()) {
+			grabs[g].xform = _limit_grab(grabs[g], node->get_global_transform_interpolated());
+		}
+		put_mat4(bw + _grab_bone(g) * 16, grabs[g].xform);
 	}
 	_pack_colliders();
 }
@@ -1266,11 +1465,32 @@ void PhysXSkinnedCloth3D::_advance(double p_delta) {
 	s.lift = lift;
 	s.self_collision_thickness = self_collision ? self_collision_thickness : 0.0f;
 	s.output_xform = source->get_global_transform_interpolated().affine_inverse(); // (as drawn — matches the capture)
+	_update_grabs(p_delta);
 	solver->step(captured_bones, capsule_data, box_data, p_delta, substeps, s);
 
 	MeshInstance3D *ri = ObjectDB::get_instance<MeshInstance3D>(render_instance_id);
 	if (ri != nullptr && ri->get_transform() != source->get_transform()) {
 		ri->set_transform(source->get_transform());
+	}
+	bool grabbed = false;
+	for (const Grab &g : grabs) {
+		grabbed = grabbed || !g.particles.is_empty();
+	}
+	if (ri != nullptr && (!attachment_ids.is_empty() || grabbed || relaxing)) {
+		// Held by its attachments or grabs, the cloth goes where they take it: drawn wherever they are, with the whole
+		// garment's size around each (it may hang from any of them).
+		const Transform3D to_source = source->get_global_transform().affine_inverse();
+		const AABB own = source->get_aabb();
+		AABB box = own.grow(render_margin);
+		for (const Transform3D &xf : attachment_xforms) {
+			box.expand_to(to_source.xform(xf.origin));
+		}
+		for (const Grab &g : grabs) {
+			if (!g.particles.is_empty()) {
+				box.expand_to(to_source.xform(g.xform.origin));
+			}
+		}
+		ri->set_custom_aabb(box.grow(own.get_longest_axis_size()));
 	}
 	last_step_frame = Engine::get_singleton()->get_process_frames();
 }
@@ -1370,7 +1590,7 @@ Array PhysXSkinnedCloth3D::get_body_capsules() const {
 }
 
 void PhysXSkinnedCloth3D::rebuild() {
-	if (is_inside_tree() && !Engine::get_singleton()->is_editor_hint()) {
+	if (is_inside_tree() && (!Engine::get_singleton()->is_editor_hint() || PhysXClothEditorPreview::is_running())) {
 		build_pending = true;
 	}
 }
@@ -1503,6 +1723,362 @@ void PhysXSkinnedCloth3D::set_body_capsules(const Array &p_capsules) {
 		s.radius_b = d.get("radius_b", r);
 		script_capsules.push_back(s);
 	}
+}
+
+void PhysXSkinnedCloth3D::set_attachments(const TypedArray<NodePath> &p_attachments) {
+	attachments = p_attachments;
+	rebuild();
+}
+
+void PhysXSkinnedCloth3D::set_attachment_reach(float p_reach) {
+	attachment_reach = MAX(p_reach, 0.0f);
+	rebuild();
+}
+
+void PhysXSkinnedCloth3D::set_attachment_radius(float p_radius) {
+	attachment_radius = MAX(p_radius, 0.0f);
+	rebuild();
+}
+
+PackedInt32Array PhysXSkinnedCloth3D::get_attached_particles(int p_attachment) const {
+	ERR_FAIL_INDEX_V(p_attachment, attached_particles.size(), PackedInt32Array());
+	return attached_particles[p_attachment];
+}
+
+// A particle where the animation has it now (world), from its data as built and the last captured bones.
+Vector3 PhysXSkinnedCloth3D::_animated_position(int p_particle, Vector3 *r_normal) const {
+	const Vector3 v(base_rest[p_particle * 4], base_rest[p_particle * 4 + 1], base_rest[p_particle * 4 + 2]);
+	const Vector3 nn(base_rest_normals[p_particle * 4], base_rest_normals[p_particle * 4 + 1], base_rest_normals[p_particle * 4 + 2]);
+	const int bones = captured_bones.size() / 16;
+	Vector3 out;
+	Vector3 normal;
+	for (int k = 0; k < 4; k++) {
+		const float w = base_skin_w[p_particle * 4 + k];
+		const int j = base_skin_idx[p_particle * 4 + k];
+		if (w > 0.0f && j >= 0 && j < bones) {
+			const Transform3D m = get_mat4(captured_bones.ptr() + j * 16);
+			out += m.xform(v) * w;
+			normal += m.basis.xform(nn) * w;
+		}
+	}
+	if (r_normal != nullptr) {
+		*r_normal = normal.normalized();
+	}
+	return out;
+}
+
+int PhysXSkinnedCloth3D::_find_grab(ObjectID p_node) const {
+	for (int g = 0; g < MAX_GRABS; g++) {
+		if (grabs[g].node == p_node && !grabs[g].particles.is_empty()) {
+			return g;
+		}
+	}
+	return -1;
+}
+
+// The max distances sent: as built, held particles 0 (they follow their grab), the free ones near a grab and the ones
+// still easing back after a release with more room on top.
+void PhysXSkinnedCloth3D::_refresh_max_distances() {
+	const int n = particle_count;
+	LocalVector<float> extra;
+	extra.resize(n);
+	for (int p = 0; p < n; p++) {
+		extra[p] = relax.size() == n ? relax[p] : 0.0f;
+	}
+	for (const Grab &g : grabs) {
+		for (uint32_t k = 0; k < g.reach_particles.size(); k++) {
+			extra[g.reach_particles[k]] = MAX(extra[g.reach_particles[k]], g.reach_extra[k]);
+		}
+	}
+	float *w = live_rest.ptrw();
+	for (int p = 0; p < n; p++) {
+		const float base = base_rest[p * 4 + 3];
+		if (base > 0.0f) {
+			w[p * 4 + 3] = base + extra[p];
+		}
+	}
+	for (const Grab &g : grabs) {
+		for (int p : g.particles) {
+			w[p * 4 + 3] = 0.0f;
+		}
+	}
+}
+
+int PhysXSkinnedCloth3D::grab(Node3D *p_node, float p_radius) {
+	ERR_FAIL_NULL_V(p_node, 0);
+	ERR_FAIL_COND_V_MSG(!p_node->is_inside_tree(), 0, "The grabbing node must be inside the tree.");
+	if (solver == nullptr || !built || last_step_frame == 0 || base_rest.size() != particle_count * 4) {
+		return 0; // nothing simulated yet: no positions to take hold of
+	}
+	release(p_node);
+	int slot = -1;
+	for (int g = 0; g < MAX_GRABS && slot < 0; g++) {
+		if (grabs[g].particles.is_empty()) {
+			slot = g;
+		}
+	}
+	if (slot < 0) {
+		WARN_PRINT_ONCE(vformat("PhysXSkinnedCloth3D: at most %d grabs at once; release one first.", MAX_GRABS));
+		return 0;
+	}
+	const PackedFloat32Array positions = solver->read_positions();
+	const int n = particle_count;
+	if (positions.size() != n * 4) {
+		return 0;
+	}
+	auto position = [&](int p) { return Vector3(positions[p * 4], positions[p * 4 + 1], positions[p * 4 + 2]); };
+	LocalVector<uint8_t> taken;
+	taken.resize(n);
+	for (int p = 0; p < n; p++) {
+		taken[p] = base_rest[p * 4 + 3] <= 0.0f ? 1 : 0; // pinned to the animation or held by an attachment
+	}
+	for (const Grab &g : grabs) {
+		for (int p : g.particles) {
+			taken[p] = 1;
+		}
+	}
+
+	// Where the node is now, not where it's drawn: one just placed on the cloth is drawn partway from where it was until
+	// the next physics tick (physics interpolation), which would miss what's under it. Its skinning matrix still follows
+	// it as drawn (_place_capture).
+	const Transform3D xform = p_node->get_global_transform();
+	const Transform3D to_node = xform.affine_inverse();
+	const int bone = _grab_bone(slot);
+	Grab &grab = grabs[slot];
+	grab = Grab();
+	PackedFloat32Array targets;
+	float *rest = live_rest.ptrw();
+	float *normals = live_rest_normals.ptrw();
+	int *skin_idx = live_skin_idx.ptrw();
+	float *skin_w = live_skin_w.ptrw();
+	for (int p = 0; p < n; p++) {
+		if (taken[p]) {
+			continue;
+		}
+		const Vector3 world = position(p);
+		if (world.distance_to(xform.origin) > p_radius) {
+			continue;
+		}
+		Vector3 world_normal;
+		(void)_animated_position(p, &world_normal); // (for the normal)
+		const Vector3 local = to_node.xform(world);
+		const Vector3 local_normal = to_node.basis.xform(world_normal).normalized();
+		for (int k = 0; k < 3; k++) {
+			rest[p * 4 + k] = local[k];
+			normals[p * 4 + k] = local_normal[k];
+		}
+		for (int k = 0; k < 4; k++) {
+			skin_idx[p * 4 + k] = k == 0 ? bone : 0;
+			skin_w[p * 4 + k] = k == 0 ? 1.0f : 0.0f;
+		}
+		grab.particles.push_back(p);
+		// Its tether: no further from its anchor than the cloth lets it hang (or than it is now, if it's further already).
+		uint32_t anchor = 0xffffffffu;
+		float leash = 0.0f;
+		if (base_tethers.size() == n * 2) {
+			const float bits = base_tethers[p * 2];
+			memcpy(&anchor, &bits, 4);
+			leash = base_tethers[p * 2 + 1] * SkinnedClothSolver::Settings().tether_slack;
+		}
+		if (anchor < (uint32_t)n) {
+			grab.anchors.push_back((int)anchor);
+			grab.leash.push_back(MAX(leash, world.distance_to(_animated_position((int)anchor))));
+		} else {
+			grab.anchors.push_back(-1);
+			grab.leash.push_back(0.0f);
+		}
+		targets.push_back(world.x);
+		targets.push_back(world.y);
+		targets.push_back(world.z);
+	}
+	if (grab.particles.is_empty()) {
+		grab = Grab();
+		return 0;
+	}
+	grab.node = p_node->get_instance_id();
+	grab.xform = xform;
+	// Around the held particles the cloth hangs from the hand, not from the animation (as around an attachment): free
+	// particles within attachment_reach of them, where they are now, may go far past their max distances.
+	if (attachment_reach > 0.0f) {
+		for (int p : grab.particles) {
+			taken[p] = 1;
+		}
+		for (int p = 0; p < n; p++) {
+			if (taken[p]) {
+				continue;
+			}
+			const Vector3 world = position(p);
+			float nearest = 1e30f;
+			for (int q : grab.particles) {
+				nearest = MIN(nearest, world.distance_to(position(q)));
+			}
+			if (nearest < attachment_reach) {
+				const float f = 1.0f - nearest / attachment_reach;
+				grab.reach_particles.push_back(p);
+				grab.reach_extra.push_back(10.0f * f * f);
+			}
+		}
+	}
+	if (captured_bones.size() >= (bone + 1) * 16) {
+		put_mat4(captured_bones.ptrw() + bone * 16, xform); // (the next step may come before the next capture)
+	}
+	_refresh_max_distances();
+	solver->update_particles(live_rest, live_rest_normals, live_skin_idx, live_skin_w);
+	solver->set_targets(grab.particles, targets); // they start from where they are, not from their animated target
+	return grab.particles.size();
+}
+
+// Lets a grab's particles go: back to their own skinning, with their max distances (and those around them) easing
+// back from far out over about a second, so the cloth falls back onto the body instead of snapping to it.
+void PhysXSkinnedCloth3D::_release_slot(int p_slot) {
+	Grab &grab = grabs[p_slot];
+	if (grab.particles.is_empty()) {
+		grab = Grab();
+		return;
+	}
+	float *rest = live_rest.ptrw();
+	float *normals = live_rest_normals.ptrw();
+	int *skin_idx = live_skin_idx.ptrw();
+	float *skin_w = live_skin_w.ptrw();
+	float *r = relax.ptrw();
+	PackedFloat32Array targets;
+	for (int p : grab.particles) {
+		for (int k = 0; k < 4; k++) {
+			rest[p * 4 + k] = base_rest[p * 4 + k];
+			normals[p * 4 + k] = base_rest_normals[p * 4 + k];
+			skin_idx[p * 4 + k] = base_skin_idx[p * 4 + k];
+			skin_w[p * 4 + k] = base_skin_w[p * 4 + k];
+		}
+		r[p] = MAX(r[p], 10.0f);
+		// Its target back on the animation (else the first substeps would sweep it there from the hand).
+		const Vector3 t = _animated_position(p);
+		targets.push_back(t.x);
+		targets.push_back(t.y);
+		targets.push_back(t.z);
+	}
+	for (uint32_t k = 0; k < grab.reach_particles.size(); k++) {
+		r[grab.reach_particles[k]] = MAX(r[grab.reach_particles[k]], grab.reach_extra[k]);
+	}
+	const PackedInt32Array released = grab.particles;
+	grab = Grab();
+	relaxing = true;
+	_refresh_max_distances();
+	if (solver != nullptr) {
+		solver->update_particles(live_rest, live_rest_normals, live_skin_idx, live_skin_w);
+		solver->set_targets(released, targets);
+	}
+}
+
+// Before a step: grabs whose node is gone let go; released particles' extra room fades.
+void PhysXSkinnedCloth3D::_update_grabs(double p_delta) {
+	for (int g = 0; g < MAX_GRABS; g++) {
+		if (grabs[g].particles.is_empty()) {
+			continue;
+		}
+		Node3D *node = ObjectDB::get_instance<Node3D>(grabs[g].node);
+		if (node == nullptr || !node->is_inside_tree()) {
+			_release_slot(g);
+		}
+	}
+	if (!relaxing || relax.size() != particle_count) {
+		return;
+	}
+	const float keep = Math::exp(-(float)p_delta / 0.35f);
+	float *r = relax.ptrw();
+	bool any = false;
+	for (int p = 0; p < particle_count; p++) {
+		if (r[p] > 0.0f) {
+			r[p] *= keep;
+			if (r[p] < 0.001f) {
+				r[p] = 0.0f;
+			}
+			any = any || r[p] > 0.0f;
+		}
+	}
+	relaxing = any;
+	_refresh_max_distances();
+	solver->update_particles(live_rest, PackedFloat32Array(), PackedInt32Array(), PackedFloat32Array());
+}
+
+void PhysXSkinnedCloth3D::release(Node3D *p_node) {
+	ERR_FAIL_NULL(p_node);
+	const int g = _find_grab(p_node->get_instance_id());
+	if (g >= 0) {
+		_release_slot(g);
+	}
+}
+
+void PhysXSkinnedCloth3D::release_all() {
+	for (int g = 0; g < MAX_GRABS; g++) {
+		_release_slot(g);
+	}
+}
+
+// The hold moved (translated only) as little as it takes to keep every held particle within its leash of its anchor,
+// where the animation has the anchor now: a few rounds, each fixing one particle's overreach at a time.
+Transform3D PhysXSkinnedCloth3D::_limit_grab(const Grab &p_grab, const Transform3D &p_xform) const {
+	Transform3D xf = p_xform;
+	if (p_grab.anchors.size() != (uint32_t)p_grab.particles.size() || live_rest.size() != particle_count * 4) {
+		return xf;
+	}
+	LocalVector<Vector3> anchor_pos;
+	anchor_pos.resize(p_grab.anchors.size());
+	for (uint32_t k = 0; k < p_grab.anchors.size(); k++) {
+		anchor_pos[k] = p_grab.anchors[k] >= 0 ? _animated_position(p_grab.anchors[k]) : Vector3();
+	}
+	for (int round = 0; round < 8; round++) {
+		bool moved = false;
+		for (uint32_t k = 0; k < p_grab.anchors.size(); k++) {
+			if (p_grab.anchors[k] < 0) {
+				continue;
+			}
+			const int p = p_grab.particles[k];
+			const Vector3 q = xf.xform(Vector3(live_rest[p * 4], live_rest[p * 4 + 1], live_rest[p * 4 + 2]));
+			const Vector3 d = q - anchor_pos[k];
+			const float len = d.length();
+			if (len > p_grab.leash[k] && len > 1e-6f) {
+				xf.origin += anchor_pos[k] + d * (p_grab.leash[k] / len) - q;
+				moved = true;
+			}
+		}
+		if (!moved) {
+			break;
+		}
+	}
+	return xf;
+}
+
+Vector3 PhysXSkinnedCloth3D::limit_grab_position(Node3D *p_node, const Vector3 &p_position) const {
+	ERR_FAIL_NULL_V(p_node, p_position);
+	const int g = _find_grab(p_node->get_instance_id());
+	if (g < 0) {
+		return p_position;
+	}
+	Transform3D xf = p_node->get_global_transform();
+	xf.origin = p_position;
+	return _limit_grab(grabs[g], xf).origin;
+}
+
+// Where the particles are (world), read back from the GPU: waits for it, so for one-off use (picking), not every frame.
+PackedVector3Array PhysXSkinnedCloth3D::get_particle_positions() const {
+	PackedVector3Array out;
+	if (solver == nullptr || !built || last_step_frame == 0) {
+		return out;
+	}
+	const PackedFloat32Array positions = solver->read_positions();
+	const int n = MIN(particle_count, (int)positions.size() / 4);
+	out.resize(n);
+	Vector3 *w = out.ptrw();
+	for (int i = 0; i < n; i++) {
+		w[i] = Vector3(positions[i * 4], positions[i * 4 + 1], positions[i * 4 + 2]);
+	}
+	return out;
+}
+
+PackedInt32Array PhysXSkinnedCloth3D::get_grabbed_particles(Node3D *p_node) const {
+	ERR_FAIL_NULL_V(p_node, PackedInt32Array());
+	const int g = _find_grab(p_node->get_instance_id());
+	return g >= 0 ? grabs[g].particles : PackedInt32Array();
 }
 
 void PhysXSkinnedCloth3D::set_simulating(bool p_simulating) {

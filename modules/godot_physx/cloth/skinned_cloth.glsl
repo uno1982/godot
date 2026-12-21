@@ -505,7 +505,7 @@ void main() {
 		if (counts.w != 0) {
 			np += self_delta[i].xyz * step.x;
 		}
-		pos[i] = vec4(mix(np, t, step.z), p.w);
+		pos[i] = vec4(mix(np, t, step.z), 1.0); // (1, not p.w: a particle let go of by a grab has its mass back)
 		return;
 	}
 

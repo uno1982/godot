@@ -83,6 +83,12 @@ public:
 			PackedInt32Array p_adj_offsets, PackedInt32Array p_adj_pairs, int p_bone_count);
 	void rt_step(Ref<SkinnedClothSolverGPU> p_self, PackedFloat32Array p_bones, PackedFloat32Array p_capsules, PackedFloat32Array p_boxes, PackedFloat32Array p_params, int p_substeps);
 	void rt_reset(Ref<SkinnedClothSolverGPU> p_self);
+	// Grabs: the positions read back, particle data replaced (empty arrays are left alone), and targets placed (so a
+	// particle that starts following a new bone starts from where it is, not from its last animated target).
+	PackedFloat32Array readback;
+	void rt_read_positions(Ref<SkinnedClothSolverGPU> p_self);
+	void rt_update_particles(Ref<SkinnedClothSolverGPU> p_self, PackedFloat32Array p_rest, PackedFloat32Array p_rest_normals, PackedInt32Array p_skin_idx, PackedFloat32Array p_skin_w);
+	void rt_set_targets(Ref<SkinnedClothSolverGPU> p_self, PackedInt32Array p_particles, PackedFloat32Array p_targets);
 	void rt_free_buffers();
 	void rt_free(Ref<SkinnedClothSolverGPU> p_self);
 
@@ -130,6 +136,13 @@ public:
 	// then the half-axes x, y, z, each a vec4 with w unused), then this frame's.
 	void step(const PackedFloat32Array &p_bones, const PackedFloat32Array &p_capsules, const PackedFloat32Array &p_boxes, double p_delta, int p_substeps, const Settings &p_settings);
 	void reset();
+	// The particles' world positions (xyz, w = inverse mass) after the steps sent so far. Waits for the GPU: for
+	// one-off use (a grab), not every frame.
+	PackedFloat32Array read_positions();
+	// Replaces the particle data given in build() (same layout and count; an empty array keeps that one as is).
+	void update_particles(const PackedFloat32Array &p_rest, const PackedFloat32Array &p_rest_normals, const PackedInt32Array &p_skin_idx, const PackedFloat32Array &p_skin_w);
+	// Sets these particles' animated targets (xyz per particle, world): the next step moves them from there.
+	void set_targets(const PackedInt32Array &p_particles, const PackedFloat32Array &p_targets);
 
 	RID get_position_texture_rd_rid() const;
 	RID get_normal_texture_rd_rid() const;

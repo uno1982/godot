@@ -246,7 +246,7 @@ void PhysXClothPaintPlugin::_clear_overlay() {
 }
 
 float PhysXClothPaintPlugin::_scale_max() const {
-	// Colour scale: the larger of the brush value and the largest painted value.
+	// Color scale: the larger of the brush value and the largest painted value.
 	float m = MAX((float)value_spin->get_value(), 0.01f);
 	for (float v : values) {
 		m = MAX(m, v);

@@ -74,7 +74,7 @@ public:
 	int bone_count = 0;
 	int tex_width = 0;
 	int tex_height = 0;
-	Vector<int> batch_offsets; // constraint colour batches: [start0, start1, ..., total]
+	Vector<int> batch_offsets; // constraint color batches: [start0, start1, ..., total]
 	bool needs_reset = true;
 
 	void rt_compile(Ref<SkinnedClothSolverGPU> p_self);
@@ -117,7 +117,7 @@ public:
 
 	// Particle data, flattened: rest xyz + max distance per particle (4
 	// floats), skin indices/weights (4 per particle), constraints (a, b as
-	// float bits, rest length, stiffness) sorted into colour batches,
+	// float bits, rest length, stiffness) sorted into color batches,
 	// tethers (anchor as float bits or ~0u, rest distance), triangle
 	// adjacency for normals.
 	void build(const PackedFloat32Array &p_rest, const PackedFloat32Array &p_rest_normals, const PackedInt32Array &p_skin_idx, const PackedFloat32Array &p_skin_w,

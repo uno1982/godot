@@ -75,7 +75,7 @@ void PhysXLensFlare3D::_publish() {
 	s.threshold_range = look->get_threshold_range();
 	s.ghost_intensity = look->get_ghost_intensity();
 	s.ghost_chroma_shift = look->get_ghost_chroma_shift();
-	// A ghost is a colour and a scale; one without the other isn't drawn.
+	// A ghost is a color and a scale; one without the other isn't drawn.
 	const PackedColorArray colors = look->get_ghost_colors();
 	const PackedFloat32Array scales = look->get_ghost_scales();
 	s.ghost_count = MIN(MIN(colors.size(), scales.size()), (int64_t)PhysXLensFlareEffect::MAX_GHOSTS);

@@ -242,7 +242,7 @@ float wake_foam(vec2 world_xz) {
 vec3 surface_offset(vec2 world_xz) {
 	vec2 rel = world_xz - grid_center;
 	vec2 cuv_r = clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
-	vec2 cuv_o = world_xz / ocean_domain_size + 0.5; // wraps: the FFT ocean is periodic -- anchored to the WORLD, so moving grid_center (a re-centre) never slides the waves
+	vec2 cuv_o = world_xz / ocean_domain_size + 0.5; // wraps: the FFT ocean is periodic -- anchored to the WORLD, so moving grid_center (a re-center) never slides the waves
 	float fade = fade_r(world_xz, cuv_r);
 	// Negative: the displacement points away from crests in this FFT's sign
 	// convention, so moving against it gathers points into the crests.
@@ -270,7 +270,7 @@ vec3 surface_offset(vec2 world_xz) {
 vec3 surface_normal_pixel(vec2 world_xz) {
 	vec2 rel = world_xz - grid_center;
 	vec2 cuv_r = clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
-	vec2 cuv_o = world_xz / ocean_domain_size + 0.5; // wraps: the FFT ocean is periodic -- anchored to the WORLD, so moving grid_center (a re-centre) never slides the waves
+	vec2 cuv_o = world_xz / ocean_domain_size + 0.5; // wraps: the FFT ocean is periodic -- anchored to the WORLD, so moving grid_center (a re-center) never slides the waves
 	float fade = fade_r(world_xz, cuv_r);
 	float s = -choppiness * fade;
 	vec4 der = texture(ocean_deriv_tex, cuv_o);
@@ -280,7 +280,7 @@ vec3 surface_normal_pixel(vec2 world_xz) {
 	float rx = (texture(ripple_height_tex, cuv_r + vec2(du.x, 0.0)).r - texture(ripple_height_tex, cuv_r - vec2(du.x, 0.0)).r) / (2.0 * e);
 	float rz = (texture(ripple_height_tex, cuv_r + vec2(0.0, du.y)).r - texture(ripple_height_tex, cuv_r - vec2(0.0, du.y)).r) / (2.0 * e);
 	// The ripple layer steps at the waterline (dry cells report their wet
-	// neighbours' mean), which the sun picked out as bright streaks along the
+	// neighbors' mean), which the sun picked out as bright streaks along the
 	// shore; over the sand the swash film just follows the ground.
 	float wet_w = smoothstep(0.0, 0.15, depth_r(world_xz, cuv_r));
 	rx *= wet_w;
@@ -305,7 +305,7 @@ const char *WATER_SHADER_SRC_B = R"(
 float foam_at(vec2 world_xz) {
 	vec2 rel = world_xz - grid_center;
 	vec2 cuv_r = clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
-	vec2 cuv_o = world_xz / ocean_domain_size + 0.5; // wraps: the FFT ocean is periodic -- anchored to the WORLD, so moving grid_center (a re-centre) never slides the waves
+	vec2 cuv_o = world_xz / ocean_domain_size + 0.5; // wraps: the FFT ocean is periodic -- anchored to the WORLD, so moving grid_center (a re-center) never slides the waves
 	float fade = fade_r(world_xz, cuv_r);
 	float amount = texture(ocean_foam_tex, cuv_o).r * fade;
 	// Wake foam at the displaced position, as surface_offset() reads the wake.
@@ -342,7 +342,7 @@ float shore_foam_at(vec2 world_xz) {
 float shore_signal(vec2 world_xz, float time) {
 	vec2 rel = world_xz - grid_center;
 	vec2 cuv_r = clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
-	vec2 cuv_o = world_xz / ocean_domain_size + 0.5; // wraps: the FFT ocean is periodic -- anchored to the WORLD, so moving grid_center (a re-centre) never slides the waves
+	vec2 cuv_o = world_xz / ocean_domain_size + 0.5; // wraps: the FFT ocean is periodic -- anchored to the WORLD, so moving grid_center (a re-center) never slides the waves
 	float depth = depth_r(world_xz, cuv_r);
 	float eta = texture(ocean_height_tex, cuv_o).r; // unfaded: the waves arriving here
 	// Lobes a few meters across (like real swash), drifting, with the waves
@@ -794,7 +794,7 @@ void PhysXWaterSurface3D::set_sea_state(float p_wind_speed, Vector2 p_wind_direc
 
 // Move the ripple square to `p_world_position` (its XZ; the node's height is kept) WITHOUT a rebuild: the mesh, the FFT
 // ocean and every texture stay bound (a rebuild left the sea undrawn for a frame -- a flash each time a camera-following
-// square re-centred); the ripples are cleared. A footprint / per-cell seabed depends on where the grid is, so those
+// square re-centered); the ripples are cleared. A footprint / per-cell seabed depends on where the grid is, so those
 // still rebuild.
 void PhysXWaterSurface3D::recenter(Vector3 p_world_position) {
 	Vector3 p = get_global_position();
@@ -1486,7 +1486,7 @@ float PhysXWaterSurface3D::_ocean_fade_at(float p_x, float p_z) const {
 
 // With choppy displacement the surface point above (x, z) rested somewhere else: find p0 with p0 + s * D(p0) = (x, z) by
 // fixed-point iteration (s matches the shader's -choppiness * fade), then read the ocean height there.
-// (The ocean layer is anchored to the world, as the shader reads it: its samples are at world xz, so a re-centre of the
+// (The ocean layer is anchored to the world, as the shader reads it: its samples are at world xz, so a re-center of the
 // ripple grid never slides the waves a boat rides.)
 float PhysXWaterSurface3D::_ocean_height_at(const Vector<float> &p_height, const Vector<float> &p_dx, const Vector<float> &p_dz, float p_x, float p_z, float p_fade) const {
 	Vector2 p0(p_x, p_z);
@@ -1657,7 +1657,7 @@ Vector<Vector2> PhysXWaterSurface3D::_collect_footprint() const {
 
 PackedByteArray PhysXWaterSurface3D::_rasterize_wet_mask(const Vector<Vector2> &p_tris, Vector2 p_center, Vector2 p_domain, int p_n) {
 	// A cell is wet when its center lies inside any footprint triangle -- the
-	// same cell-centre convention as water_ripple.glsl's xz.
+	// same cell-center convention as water_ripple.glsl's xz.
 	PackedByteArray mask;
 	mask.resize(p_n * p_n);
 	memset(mask.ptrw(), 0, mask.size());

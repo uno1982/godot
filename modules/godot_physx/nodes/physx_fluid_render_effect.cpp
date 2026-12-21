@@ -96,10 +96,10 @@ layout(set = 0, binding = 0, std140) uniform Params {
 	vec4 misc; // x: refraction, y: smoothing radius (m), z: max splat / filter radius (px), w: thickness units per meter
 	ivec4 size; // xy: the surface buffers (the frame / frame.z), z: particles
 	ivec4 frame; // xy: the frame, z: frame pixels per surface texel, each way
-	vec4 surface; // rgb: the body colour (linear), a: opacity per meter of fluid (0: clear)
+	vec4 surface; // rgb: the body color (linear), a: opacity per meter of fluid (0: clear)
 	vec4 shading; // z: splatted thickness -> the fluid's own
 	vec4 emission; // rgb, added
-	vec4 foam; // rgb: foam colour (linear), a: the most a foam patch covers
+	vec4 foam; // rgb: foam color (linear), a: the most a foam patch covers
 	ivec4 foam_n; // x: foam particles
 } p;
 
@@ -519,7 +519,7 @@ void main() {
 // compute passes found it (LIGHT_VERTEX, NORMAL), so the scene's lights,
 // shadows, ambient light, reflections and sky light it like any other
 // surface. What shows through it is the screen behind (opaque geometry and
-// sky) refracted and absorbed by the fluid's thickness; the fluid's own colour
+// sky) refracted and absorbed by the fluid's thickness; the fluid's own color
 // (opaque-ish materials) and its foam are lit.
 const char *PROXY_SHADER = R"(
 shader_type spatial;
@@ -538,7 +538,7 @@ uniform sampler2D surf_b : filter_nearest, repeat_disable;
 #endif
 uniform sampler2D screen : hint_screen_texture, filter_linear, repeat_disable;
 uniform vec3 absorption = vec3(0.45, 0.12, 0.06);
-uniform vec4 body = vec4(0.0); // rgb: colour, a: opacity per meter of fluid
+uniform vec4 body = vec4(0.0); // rgb: color, a: opacity per meter of fluid
 uniform float refraction = 0.04;
 uniform float surface_roughness = 0.05;
 uniform float surface_metallic = 0.0;
@@ -570,7 +570,7 @@ void fragment() {
 	float T = a.w;
 	// At least the material's alpha wherever there's fluid, as on a mesh (5 cm
 	// of fluid reaches it), denser where it's thicker: a thin stream keeps its
-	// colour rather than going clear.
+	// color rather than going clear.
 	float own = 1.0 - exp(-body.a * max(T, 0.05));
 	vec2 ruv = clamp(SCREEN_UV + n.xy * refraction * min(T / 0.07, 1.0), vec2(0.0), vec2(1.0));
 	vec3 through = textureLod(screen, ruv, 0.0).rgb * exp(-absorption * T);
@@ -584,7 +584,7 @@ void fragment() {
 	ALPHA = clamp(max(cover, foam), 0.0, 1.0);
 }
 
-// A liquid's own colour is light scattered inside it, so it hardly depends on
+// A liquid's own color is light scattered inside it, so it hardly depends on
 // which way its surface faces: a wrapped diffuse lets the side away from a
 // light still glow (a solid's Lambert would go black there). Shadows still
 // apply (ATTENUATION). The highlight is a normalized Blinn-Phong with water's
@@ -1141,8 +1141,8 @@ void PhysXFluidRenderEffect::_render(int p_callback_type, const RenderData *p_re
 void PhysXFluidRenderEffect::_write(RenderingDevice *p_rd, RenderSceneBuffersRD *p_buffers, uint32_t p_view, bool p_stereo) {
 	// The depth target the transparent pass tests against: with MSAA the
 	// multisampled one (the resolved copy we read gets overwritten from it
-	// later). Depth only -- no colour attachment, so nothing but depth can be
-	// written (a colour write mask alone didn't hold: the pass painted black
+	// later). Depth only -- no color attachment, so nothing but depth can be
+	// written (a color write mask alone didn't hold: the pass painted black
 	// where the liquid was solid).
 	const bool msaa = p_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
 	// Under stereo, one eye's slice: a framebuffer of the whole layered target would be multiview.

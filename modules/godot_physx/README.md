@@ -1602,7 +1602,7 @@ outward.
 
 A custom water material must sample the ocean textures at world X/Z too
 (`world_xz / ocean_domain_size`, not relative to `grid_center`), or its drawn
-waves slide by the re-centre distance on every `recenter()` while the physics
+waves slide by the re-center distance on every `recenter()` while the physics
 stays put.
 
 The sea state can change during play: setting `wind_speed`, `wind_direction`,

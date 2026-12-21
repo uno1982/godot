@@ -126,7 +126,7 @@ public:
 		uint64_t dynamic_version = 0;
 		Vector3 sun_direction; // toward the sun, world space
 		Color sun_color; // linear, times energy; black for none
-		// Omni lights: position and 1 / range; linear colour times energy, and the attenuation exponent.
+		// Omni lights: position and 1 / range; linear color times energy, and the attenuation exponent.
 		static constexpr int MAX_OMNIS = 8;
 		int omni_count = 0;
 		Vector3 omni_position[MAX_OMNIS];

@@ -42,7 +42,7 @@ class RenderData;
 
 // Draws PhysXLensFlare3D's flare into the frame: an image-based camera flare, after the light shafts and before the
 // lens dirt (which it lights too). The frame's bright light, softened, is copied back over the screen as ghosts --
-// scaled about the screen's center, mirrored through it for negative scales, tinted, colour-split -- plus a halo
+// scaled about the screen's center, mirrored through it for negative scales, tinted, color-split -- plus a halo
 // ring, and added on top. Every bright light flares, wherever it is on screen. Installed like the module's other
 // effects (see PhysXCompositorEffects).
 class PhysXLensFlareEffect : public CompositorEffect {

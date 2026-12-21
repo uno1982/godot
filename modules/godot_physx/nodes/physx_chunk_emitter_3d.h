@@ -90,7 +90,7 @@ private:
 	uint32_t collision_mask = 1;
 	real_t density = 1200.0; // kg/m^3, used to derive chunk mass from its volume
 	// Defaults match the space's default PxMaterial (0.5 / 0.5 / 0.0) and no
-	// damping, i.e. what a chunk got before these existed -- behaviour-neutral
+	// damping, i.e. what a chunk got before these existed -- behavior-neutral
 	// until set. Crank friction/damp up for something that should pile and stop
 	// (snow) instead of skittering (rubble).
 	real_t friction = 0.5;

@@ -152,7 +152,7 @@ vec3 edged(vec2 uv) {
 	return texture(src, uv).rgb * (e.x * e.y);
 }
 
-// The bright light at uv, red and blue from slightly larger / smaller copies about the center: the colour fringing
+// The bright light at uv, red and blue from slightly larger / smaller copies about the center: the color fringing
 // a real lens gives its reflections. Each channel fades by where it samples, so a shifted channel doesn't run into
 // the frame's edge.
 vec3 split(vec2 uv, float shift) {
@@ -167,7 +167,7 @@ void main() {
 	}
 	vec2 uv = (vec2(px) + 0.5) / vec2(p.size.xy);
 	vec2 aspect = vec2(p.misc.w, 1.0);
-	vec2 from_centre = uv - p.center.xy;
+	vec2 from_center = uv - p.center.xy;
 
 	// Each ghost: this pixel shows the bright light at its own offset from the center times the ghost's scale (a
 	// negative scale mirrors it through the center). A ghost drawn larger than the light spreads the same light over
@@ -176,16 +176,16 @@ void main() {
 	int count = int(p.ghost.z);
 	for (int i = 0; i < count; i++) {
 		float scale = g.scales[i / 4][i % 4];
-		ghosts += split(from_centre * scale + p.center.xy, p.ghost.y) * g.colors[i].rgb * min(scale * scale, 1.0);
+		ghosts += split(from_center * scale + p.center.xy, p.ghost.y) * g.colors[i].rgb * min(scale * scale, 1.0);
 	}
 
 	// The halo: a ring around the center, the bright light a fixed step from each pixel toward the center, so a light
 	// draws an arc on the far side of the ring. Compression bends the screen like a fisheye first (the ring rounds out
 	// near the edges); the mask keeps it to the outer part of the screen. A light's halo spreads it around a whole
 	// ring, much thinner than a ghost: a tenth of the light at intensity 1.
-	float r = length(from_centre * aspect);
-	vec2 bent = from_centre / (1.0 + p.halo.w * r);
-	vec2 inward = r > 1e-4 ? -normalize(from_centre * aspect) / aspect : vec2(0.0);
+	float r = length(from_center * aspect);
+	vec2 bent = from_center / (1.0 + p.halo.w * r);
+	vec2 inward = r > 1e-4 ? -normalize(from_center * aspect) / aspect : vec2(0.0);
 	vec2 at = bent + inward * p.halo.y * 0.5 + p.center.xy;
 	float ring = smoothstep(p.halo.z, 1.0, clamp(r / (0.5 * p.misc.w), 0.0, 1.0) * 0.5 + 0.5);
 	vec3 halo = split(at, p.color.a) * ring * (0.1 * p.halo.x);

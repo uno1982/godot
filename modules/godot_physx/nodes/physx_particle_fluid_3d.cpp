@@ -394,7 +394,7 @@ void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 			struct Closest {
 				bool operator()(const AutoCand &a, const AutoCand &b) const { return a.dist2 < b.dist2; }
 			};
-			const Vector3 dcentre = get_global_transform().origin;
+			const Vector3 dcenter = get_global_transform().origin;
 			LocalVector<AutoCand> acands;
 			for (int h = 0; h < hits; h++) {
 				Node3D *n = Object::cast_to<Node3D>(res[h].get_collider());
@@ -420,7 +420,7 @@ void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 					const Vector3 *prev = _mpm_prev_pos.getptr(n->get_instance_id());
 					c.velocity = prev ? (c.position - *prev) / (float)p_delta : Vector3();
 				}
-				acands.push_back(AutoCand{ c, n, (float)(c.position - dcentre).length_squared() });
+				acands.push_back(AutoCand{ c, n, (float)(c.position - dcenter).length_squared() });
 			}
 			acands.sort_custom<Closest>();
 			const int take = MIN((int)acands.size(), COLLIDER_BUDGET - (int)cols.size());
@@ -436,7 +436,7 @@ void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 	// Debris chunks: keep only those overlapping the fluid domain, nearest first.
 	if (!chunk_emitters.is_empty() && (int)cols.size() < COLLIDER_BUDGET) {
 		const Transform3D dxf = get_global_transform();
-		const Vector3 dcentre = dxf.origin;
+		const Vector3 dcenter = dxf.origin;
 		const Vector3 dhalf = mpm_domain_size * 0.5f + Vector3(0.25f, 0.25f, 0.25f);
 
 		struct Cand {
@@ -453,7 +453,7 @@ void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 		for (PhysXChunkEmitter3D *ce : chunk_emitters) {
 			ce->get_active_chunk_bodies(bodies);
 			for (const PhysXChunkEmitter3D::ChunkBody &b : bodies) {
-				const Vector3 rel = b.xform.origin - dcentre;
+				const Vector3 rel = b.xform.origin - dcenter;
 				const float reach = b.half_extents.length();
 				if (Math::abs(rel.x) > dhalf.x + reach || Math::abs(rel.y) > dhalf.y + reach || Math::abs(rel.z) > dhalf.z + reach) {
 					continue;
@@ -1887,10 +1887,10 @@ void PhysXParticleFluid3D::_screen_space_publish(const float *p_transforms, int 
 	if (mat.is_valid()) {
 		const Color albedo = mat->get_albedo().srgb_to_linear();
 		// What's behind shows through as it does through the same material on a
-		// mesh: mixed with the fluid's own lit colour, not filtered by it.
+		// mesh: mixed with the fluid's own lit color, not filtered by it.
 		s.absorption = Color(0, 0, 0);
 		s.metallic = CLAMP((float)mat->get_metallic(), 0.0f, 1.0f);
-		// Alpha: how fast the fluid turns into its own lit colour -- 5 cm of
+		// Alpha: how fast the fluid turns into its own lit color -- 5 cm of
 		// fluid reaches the material's alpha; an opaque material, at once.
 		const float a = mat->get_transparency() == BaseMaterial3D::TRANSPARENCY_DISABLED ? 1.0f : CLAMP((float)mat->get_albedo().a, 0.0f, 0.999f);
 		s.surface = Color(albedo.r, albedo.g, albedo.b, a >= 0.999f ? 1000.0f : -Math::log(1.0f - a) / 0.05f);
@@ -2021,7 +2021,7 @@ PackedStringArray PhysXParticleFluid3D::get_configuration_warnings() const {
 	const bool on_mpm = _resolved_solver() == SOLVER_MPM;
 
 	if (screen_space && get_material_override().is_valid() && Object::cast_to<BaseMaterial3D>(get_material_override().ptr()) == nullptr) {
-		warnings.push_back(RTR("Screen space reads a StandardMaterial3D's colour, transparency, roughness, refraction and emission; this material override isn't one, so the Screen Space settings are used instead."));
+		warnings.push_back(RTR("Screen space reads a StandardMaterial3D's color, transparency, roughness, refraction and emission; this material override isn't one, so the Screen Space settings are used instead."));
 	}
 	const String engine = GLOBAL_GET("physics/3d/physics_engine");
 	if (!on_mpm && engine != "PhysX" && engine != "DEFAULT") {

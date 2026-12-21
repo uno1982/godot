@@ -30,6 +30,7 @@
 
 #include "physx_cloth_3d.h"
 
+#include "../cloth/cloth_editor_preview.h"
 #include "../cloth/cloth_wind.h"
 #include "../godot_physx_server_3d.h"
 
@@ -57,6 +58,7 @@ void PhysXCloth3D::_apply_solver_settings() {
 	s.drag = MAX(drag, 0.0f);
 	s.lift = MAX(lift, 0.0f);
 	s.density = MAX(density, 1.0e-3f);
+	s.max_speed = MAX(max_speed, 0.0f);
 	solver.settings = s;
 }
 
@@ -143,6 +145,8 @@ bool PhysXCloth3D::_try_build_gpu() {
 	server->run_on_physics_thread([&]() {
 		server->cloth_set_space(cloth, space);
 		server->cloth_set_params(cloth, th, density, stiffness, bend_stiffness, damping, collision_mask);
+		server->cloth_set_max_speed(cloth, max_speed);
+		server->cloth_set_iterations(cloth, substeps);
 		server->cloth_build(cloth, positions, idx, xform);
 		ready = server->cloth_is_ready(cloth);
 		if (ready) {
@@ -182,9 +186,12 @@ void PhysXCloth3D::_destroy() {
 	}
 	solver.clear();
 	pinned_index_cache.clear();
+	grabs.clear();
 }
 
 void PhysXCloth3D::_resolve_pins() {
+	// Every caller puts the cloth back in its rest shape: grabs made on the old shape go too.
+	grabs.clear();
 	pinned_index_cache.clear();
 	const int n = solver.vertex_count();
 	for (int i = 0; i < n; i++) {
@@ -273,6 +280,23 @@ void PhysXCloth3D::_step(double p_delta) {
 
 	const Vector3 wind_now = _sample_wind(p_delta);
 
+	// A grab whose node is gone lets go.
+	bool dropped = false;
+	for (int g = (int)grabs.size() - 1; g >= 0; g--) {
+		if (!Object::cast_to<Node3D>(ObjectDB::get_instance(grabs[g].node))) {
+			if (gpu_cloth.is_null()) {
+				for (const int v : grabs[g].vertices) {
+					solver.set_pinned(v, false);
+				}
+			}
+			grabs.remove_at(g);
+			dropped = true;
+		}
+	}
+	if (dropped && gpu_cloth.is_valid()) {
+		_push_pins();
+	}
+
 	// --- GPU path: the deformable surface is stepped by the physics server. ---
 	if (gpu_cloth.is_valid()) {
 		GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
@@ -280,24 +304,35 @@ void PhysXCloth3D::_step(double p_delta) {
 			return;
 		}
 		Node3D *anchor = Object::cast_to<Node3D>(get_node_or_null(anchor_path));
-		if (anchor && !pinned_index_cache.is_empty()) {
+		const bool follow_anchor = anchor && !pinned_index_cache.is_empty();
+		if ((follow_anchor || !grabs.is_empty()) && !render_verts.is_empty()) {
 			// Feed the pinned vertices' target world positions from the last mesh.
-			const Transform3D now = anchor->get_global_transform();
-			const Transform3D delta = now * last_anchor_xform.affine_inverse();
 			Vector<Vector3> targets;
 			targets.resize(render_verts.size());
-			const Transform3D gt = get_global_transform();
 			for (int i = 0; i < render_verts.size(); i++) {
 				targets.write[i] = Vector3(NAN, 0, 0);
 			}
-			for (uint32_t i = 0; i < pinned_index_cache.size(); i++) {
-				const int v = pinned_index_cache[i];
-				if (v >= 0 && v < targets.size()) {
-					targets.write[v] = delta.xform(gt.xform(render_verts[v]));
+			if (follow_anchor) {
+				const Transform3D now = anchor->get_global_transform();
+				const Transform3D delta = now * last_anchor_xform.affine_inverse();
+				const Transform3D gt = get_global_transform();
+				for (uint32_t i = 0; i < pinned_index_cache.size(); i++) {
+					const int v = pinned_index_cache[i];
+					if (v >= 0 && v < targets.size()) {
+						targets.write[v] = delta.xform(gt.xform(render_verts[v]));
+					}
+				}
+				last_anchor_xform = now;
+			}
+			for (const Grab &g : grabs) {
+				const Transform3D hold = Object::cast_to<Node3D>(ObjectDB::get_instance(g.node))->get_global_transform();
+				for (uint32_t i = 0; i < g.vertices.size(); i++) {
+					if (g.vertices[i] < targets.size()) {
+						targets.write[g.vertices[i]] = hold.xform(g.offsets[i]);
+					}
 				}
 			}
 			server->cloth_set_pin_targets(gpu_cloth, targets);
-			last_anchor_xform = now;
 		}
 		server->cloth_apply_wind(gpu_cloth, wind_now, drag, lift, p_delta);
 		_update_gpu_mesh();
@@ -316,6 +351,12 @@ void PhysXCloth3D::_step(double p_delta) {
 		}
 		last_anchor_xform = now;
 	}
+	for (const Grab &g : grabs) {
+		const Transform3D hold = Object::cast_to<Node3D>(ObjectDB::get_instance(g.node))->get_global_transform();
+		for (uint32_t i = 0; i < g.vertices.size(); i++) {
+			solver.set_pin_target(g.vertices[i], hold.xform(g.offsets[i]));
+		}
+	}
 
 	Vector3 gravity_vec = GLOBAL_GET("physics/3d/default_gravity_vector");
 	const float gravity_mag = GLOBAL_GET("physics/3d/default_gravity");
@@ -324,10 +365,14 @@ void PhysXCloth3D::_step(double p_delta) {
 	}
 	const Vector3 gravity = gravity_vec.normalized() * gravity_mag;
 
-	solver.step((float)p_delta, gravity, wind_now);
-
 	if (collision_enabled) {
-		_collide();
+		_find_contacts((float)p_delta);
+	} else {
+		solver.clear_contacts();
+	}
+	solver.step((float)p_delta, gravity, wind_now);
+	if (collision_enabled) {
+		_apply_friction();
 	}
 	_update_mesh();
 }
@@ -390,7 +435,8 @@ void PhysXCloth3D::_update_gpu_mesh() {
 	rs->mesh_set_custom_aabb(mesh, box.grow(0.2));
 }
 
-void PhysXCloth3D::_collide() {
+void PhysXCloth3D::_find_contacts(float p_dt) {
+	solver.clear_contacts();
 	Ref<World3D> world = get_world_3d();
 	if (world.is_null()) {
 		return;
@@ -402,10 +448,18 @@ void PhysXCloth3D::_collide() {
 	}
 
 	const float radius = MAX(solver.vertex_radius(), 0.005f);
+	solver.contact_radius = radius;
+	// Look as far as the fastest vertex can travel this step, so a surface it is about to hit is known before it gets there.
+	const LocalVector<Vector3> &vel = solver.get_velocities();
+	float fastest_sq = 0.0f;
+	for (uint32_t i = 0; i < vel.size(); i++) {
+		fastest_sq = MAX(fastest_sq, vel[i].length_squared());
+	}
+	const float reach = radius + MIN(Math::sqrt(fastest_sq) * p_dt * 1.5f, 0.5f);
 	if (collision_sphere.is_null()) {
 		collision_sphere = ps->sphere_shape_create();
 	}
-	ps->shape_set_data(collision_sphere, radius);
+	ps->shape_set_data(collision_sphere, reach);
 
 	PS3DT::ShapeParameters params;
 	params.shape_rid = collision_sphere;
@@ -413,8 +467,7 @@ void PhysXCloth3D::_collide() {
 	params.collide_with_bodies = true;
 	params.collide_with_areas = false;
 
-	LocalVector<Vector3> &pos = solver.positions_mut();
-	LocalVector<Vector3> &vel = solver.velocities_mut();
+	const LocalVector<Vector3> &pos = solver.get_positions();
 	const int n = solver.vertex_count();
 	for (int i = 0; i < n; i++) {
 		if (solver.is_pinned(i)) {
@@ -425,16 +478,28 @@ void PhysXCloth3D::_collide() {
 		if (!ss->rest_info(params, &info)) {
 			continue;
 		}
-		// info.point is on the surface touched, info.normal the way out of it: the vertex stays its radius away.
-		const Vector3 push_dir = info.normal;
-		const float depth = radius - (pos[i] - info.point).dot(push_dir);
-		if (depth > 0.0f) {
-			pos[i] += push_dir * (depth + 0.001f);
-			const float vn = vel[i].dot(push_dir);
-			Vector3 v_tangent = vel[i] - push_dir * vn;
-			v_tangent *= (1.0f - friction); // Coulomb-style sliding friction
-			vel[i] = v_tangent + push_dir * MAX(vn, 0.0f); // no inward velocity
+		// info.point is on the surface touched, info.normal the way out of it.
+		const Vector3 normal = info.normal;
+		if (!normal.is_finite() || normal.length_squared() < 0.25f) {
+			continue;
 		}
+		solver.set_contact(i, info.point, normal.normalized());
+	}
+}
+
+void PhysXCloth3D::_apply_friction() {
+	LocalVector<Vector3> &vel = solver.velocities_mut();
+	const int n = solver.vertex_count();
+	for (int i = 0; i < n; i++) {
+		// Only where the step held the vertex against its surface: a vertex that only passed near one keeps its speed.
+		if (!solver.is_touching(i) || solver.is_pinned(i)) {
+			continue;
+		}
+		const Vector3 &normal = solver.get_contact_normal(i);
+		const float vn = vel[i].dot(normal);
+		Vector3 v_tangent = vel[i] - normal * vn;
+		v_tangent *= (1.0f - friction); // Coulomb-style sliding friction
+		vel[i] = v_tangent + normal * MAX(vn, 0.0f); // no inward velocity
 	}
 }
 
@@ -509,6 +574,154 @@ PackedVector3Array PhysXCloth3D::get_pinned_positions() const {
 	return out;
 }
 
+Vector3 PhysXCloth3D::_vertex_world(int p_vertex) const {
+	if (gpu_cloth.is_valid() && p_vertex < render_verts.size()) {
+		return get_global_transform().xform(render_verts[p_vertex]);
+	}
+	return solver.get_positions()[p_vertex];
+}
+
+PackedVector3Array PhysXCloth3D::get_vertex_positions() const {
+	PackedVector3Array out;
+	if (!built) {
+		return out;
+	}
+	const int n = gpu_cloth.is_valid() ? render_verts.size() : solver.vertex_count();
+	out.resize(n);
+	Vector3 *w = out.ptrw();
+	for (int i = 0; i < n; i++) {
+		w[i] = _vertex_world(i);
+	}
+	return out;
+}
+
+int PhysXCloth3D::_find_grab(ObjectID p_node) const {
+	for (uint32_t g = 0; g < grabs.size(); g++) {
+		if (grabs[g].node == p_node) {
+			return (int)g;
+		}
+	}
+	return -1;
+}
+
+void PhysXCloth3D::_push_pins() {
+	if (gpu_cloth.is_valid()) {
+		GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
+		if (!server) {
+			return;
+		}
+		Vector<int32_t> pins;
+		for (uint32_t i = 0; i < pinned_index_cache.size(); i++) {
+			pins.push_back(pinned_index_cache[i]);
+		}
+		for (const Grab &g : grabs) {
+			for (const int v : g.vertices) {
+				pins.push_back(v);
+			}
+		}
+		server->cloth_set_pinned(gpu_cloth, pins);
+		return;
+	}
+	for (const Grab &g : grabs) {
+		for (const int v : g.vertices) {
+			solver.set_pinned(v, true);
+		}
+	}
+}
+
+int PhysXCloth3D::grab(Node3D *p_node, float p_radius) {
+	ERR_FAIL_NULL_V(p_node, 0);
+	ERR_FAIL_COND_V_MSG(!p_node->is_inside_tree(), 0, "The grabbing node must be inside the tree.");
+	if (!built) {
+		return 0;
+	}
+	release(p_node);
+
+	const int n = solver.vertex_count();
+	LocalVector<uint8_t> taken;
+	taken.resize(n);
+	for (int i = 0; i < n; i++) {
+		taken[i] = 0;
+	}
+	for (uint32_t i = 0; i < pinned_index_cache.size(); i++) {
+		taken[pinned_index_cache[i]] = 1;
+	}
+	for (const Grab &g : grabs) {
+		for (const int v : g.vertices) {
+			taken[v] = 1;
+		}
+	}
+
+	const Transform3D hold = p_node->get_global_transform();
+	const Transform3D to_node = hold.affine_inverse();
+	const float r2 = p_radius * p_radius;
+	Grab grab;
+	grab.node = p_node->get_instance_id();
+	for (int i = 0; i < n; i++) {
+		if (taken[i]) {
+			continue;
+		}
+		const Vector3 w = _vertex_world(i);
+		if (w.distance_squared_to(hold.origin) <= r2) {
+			grab.vertices.push_back(i);
+			grab.offsets.push_back(to_node.xform(w));
+		}
+	}
+	const int count = (int)grab.vertices.size();
+	if (count == 0) {
+		return 0;
+	}
+	grabs.push_back(grab);
+	_push_pins();
+	return count;
+}
+
+void PhysXCloth3D::release(Node3D *p_node) {
+	ERR_FAIL_NULL(p_node);
+	const int g = _find_grab(p_node->get_instance_id());
+	if (g < 0) {
+		return;
+	}
+	if (gpu_cloth.is_null()) {
+		for (const int v : grabs[g].vertices) {
+			solver.set_pinned(v, false);
+		}
+	}
+	grabs.remove_at(g);
+	if (gpu_cloth.is_valid()) {
+		_push_pins();
+	}
+}
+
+void PhysXCloth3D::release_all() {
+	if (grabs.is_empty()) {
+		return;
+	}
+	if (gpu_cloth.is_null()) {
+		for (const Grab &g : grabs) {
+			for (const int v : g.vertices) {
+				solver.set_pinned(v, false);
+			}
+		}
+	}
+	grabs.clear();
+	if (gpu_cloth.is_valid()) {
+		_push_pins();
+	}
+}
+
+PackedInt32Array PhysXCloth3D::get_grabbed_vertices(Node3D *p_node) const {
+	PackedInt32Array out;
+	ERR_FAIL_NULL_V(p_node, out);
+	const int g = _find_grab(p_node->get_instance_id());
+	if (g >= 0) {
+		for (const int v : grabs[g].vertices) {
+			out.push_back(v);
+		}
+	}
+	return out;
+}
+
 void PhysXCloth3D::reset() {
 	if (!built) {
 		return;
@@ -527,19 +740,40 @@ void PhysXCloth3D::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ENTER_WORLD: {
 			_rebuild();
-			if (!Engine::get_singleton()->is_editor_hint()) {
-				set_physics_process_internal(true);
-			}
+			set_physics_process_internal(true); // (in the editor, for the cloth preview)
 		} break;
 		case NOTIFICATION_EXIT_WORLD: {
 			_destroy();
 		} break;
 		case NOTIFICATION_INTERNAL_PHYSICS_PROCESS: {
+			if (Engine::get_singleton()->is_editor_hint()) {
+				// In the editor only while the cloth preview runs (on the CPU solver: the GPU cloth needs the running
+				// physics scene); back on its rest shape on Reset and when the preview stops.
+				if (!PhysXClothEditorPreview::is_running()) {
+					if (preview_moved) {
+						preview_moved = false;
+						release_all();
+						reset();
+					}
+					break;
+				}
+				// Starting (from where the node is now: it may have been moved since the last run) or Reset.
+				if (!preview_moved || preview_resets != PhysXClothEditorPreview::resets) {
+					preview_resets = PhysXClothEditorPreview::resets;
+					release_all();
+					reset();
+				}
+				preview_moved = true;
+			}
 			_step(get_physics_process_delta_time());
 		} break;
 		case NOTIFICATION_TRANSFORM_CHANGED: {
 			// Only the rest pose lives in local space; a running sim owns world
-			// positions, so a mid-sim move should not teleport it.
+			// positions, so a mid-sim move should not teleport it. In the editor with the cloth preview off, the rest
+			// shape goes where the node is moved.
+			if (built && Engine::get_singleton()->is_editor_hint() && !PhysXClothEditorPreview::is_running()) {
+				reset();
+			}
 		} break;
 	}
 }
@@ -621,6 +855,12 @@ void PhysXCloth3D::set_grid_size(const Vector2 &p_v) {
 void PhysXCloth3D::set_substeps(int p_v) {
 	substeps = CLAMP(p_v, 1, 40);
 	_apply_solver_settings();
+	if (gpu_cloth.is_valid()) {
+		GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
+		if (server) {
+			server->cloth_set_iterations(gpu_cloth, substeps);
+		}
+	}
 }
 
 void PhysXCloth3D::set_stiffness(float p_v) {
@@ -720,6 +960,17 @@ void PhysXCloth3D::set_friction(float p_v) {
 	friction = CLAMP(p_v, 0.0f, 1.0f);
 }
 
+void PhysXCloth3D::set_max_speed(float p_v) {
+	max_speed = MAX(p_v, 0.0f);
+	_apply_solver_settings();
+	if (gpu_cloth.is_valid()) {
+		GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
+		if (server) {
+			server->cloth_set_max_speed(gpu_cloth, max_speed);
+		}
+	}
+}
+
 void PhysXCloth3D::set_simulating(bool p_v) {
 	simulating = p_v;
 }
@@ -729,6 +980,11 @@ void PhysXCloth3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_vertex_count"), &PhysXCloth3D::get_vertex_count);
 	ClassDB::bind_method(D_METHOD("get_pinned_positions"), &PhysXCloth3D::get_pinned_positions);
 	ClassDB::bind_method(D_METHOD("is_gpu_accelerated"), &PhysXCloth3D::is_gpu_accelerated);
+	ClassDB::bind_method(D_METHOD("grab", "node", "radius"), &PhysXCloth3D::grab);
+	ClassDB::bind_method(D_METHOD("release", "node"), &PhysXCloth3D::release);
+	ClassDB::bind_method(D_METHOD("release_all"), &PhysXCloth3D::release_all);
+	ClassDB::bind_method(D_METHOD("get_grabbed_vertices", "node"), &PhysXCloth3D::get_grabbed_vertices);
+	ClassDB::bind_method(D_METHOD("get_vertex_positions"), &PhysXCloth3D::get_vertex_positions);
 
 	ClassDB::bind_method(D_METHOD("set_simulation_mode", "mode"), &PhysXCloth3D::set_simulation_mode);
 	ClassDB::bind_method(D_METHOD("get_simulation_mode"), &PhysXCloth3D::get_simulation_mode);
@@ -751,6 +1007,8 @@ void PhysXCloth3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_bend_stiffness"), &PhysXCloth3D::get_bend_stiffness);
 	ClassDB::bind_method(D_METHOD("set_damping", "damping"), &PhysXCloth3D::set_damping);
 	ClassDB::bind_method(D_METHOD("get_damping"), &PhysXCloth3D::get_damping);
+	ClassDB::bind_method(D_METHOD("set_max_speed", "speed"), &PhysXCloth3D::set_max_speed);
+	ClassDB::bind_method(D_METHOD("get_max_speed"), &PhysXCloth3D::get_max_speed);
 	ClassDB::bind_method(D_METHOD("set_density", "density"), &PhysXCloth3D::set_density);
 	ClassDB::bind_method(D_METHOD("get_density"), &PhysXCloth3D::get_density);
 

@@ -68,12 +68,15 @@ class GodotPhysXCloth3D {
 
 	void *host_pos = nullptr; // pinned host mirror (PxVec4*): pos.xyz + invMass.w
 	void *host_vel = nullptr; // pinned host mirror (PxVec4*): velocity.xyz
+	LocalVector<Vector3> aero_dv; // per-vertex drag change of one step, clamped before it is applied
 
 	float thickness = 0.01f;
 	float density = 0.2f; // kg/m^2
 	float stretch_stiffness = 0.9f; // 0..1
 	float bend_stiffness = 0.1f; // 0..1
 	float damping = 0.03f;
+	float max_speed = 50.0f; // m/s per vertex, 0 = no limit
+	int iterations = 4; // solver position iterations per step (PhysX default)
 	uint32_t collision_mask = 1;
 
 	mutable Mutex mesh_mutex;
@@ -96,6 +99,8 @@ public:
 	bool is_ready() const { return surface != nullptr; }
 	uint32_t get_vertex_count() const { return vertex_count; }
 
+	void set_max_speed(float p_max_speed);
+	void set_iterations(int p_iterations);
 	void set_params(float p_thickness, float p_density, float p_stretch, float p_bend, float p_damping, uint32_t p_collision_mask);
 	// Build (or rebuild) the surface from a world-space triangle mesh.
 	void build(const Vector<Vector3> &p_positions, const Vector<int32_t> &p_indices, const Transform3D &p_xform);

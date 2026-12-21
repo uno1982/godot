@@ -32,6 +32,8 @@
 
 #include "skinned_cloth_solver.h"
 
+#include "core/templates/local_vector.h"
+#include "core/variant/typed_array.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/material.h"
 
@@ -93,6 +95,11 @@ class PhysXSkinnedCloth3D : public Node3D {
 		float radius_b = 0.0f;
 	};
 	Vector<ScriptCapsule> script_capsules;
+	// Nodes (Node3D) the cloth is held by: at a build, the particles within attachment_radius of each take that node as
+	// their only bone (their offset to it as it is then) and follow it exactly; the rest hangs from them.
+	TypedArray<NodePath> attachments;
+	float attachment_radius = 0.1f;
+	float attachment_reach = 0.6f; // around held particles, the cloth may go past its max distances (fading out at this)
 	bool simulating = true;
 
 	SkinnedClothSolver *solver = nullptr;
@@ -174,11 +181,48 @@ private:
 	void _disconnect_skeleton();
 	ObjectID connected_skeleton_id;
 	Vector<Transform3D> captured_poses; // per skin bind: global pose * bind pose (skeleton space)
+	// The attachments' nodes as built (their skinning matrices follow the skin binds'), and the particles each holds.
+	Vector<ObjectID> attachment_ids;
+	Vector<PackedInt32Array> attached_particles;
+	Vector<Transform3D> attachment_xforms; // each node's transform as last placed
+	float render_margin = 0.0f; // how far past the source's bounds the cloth may be drawn (its largest max distance)
+	// Runtime grabs (grab()): up to MAX_GRABS nodes, each a skinning matrix of its own after the attachments'. The
+	// particles a node holds take it as their only bone, at their offset to it when grabbed.
+	static constexpr int MAX_GRABS = 4;
+	struct Grab {
+		ObjectID node;
+		PackedInt32Array particles;
+		Transform3D xform; // as last placed
+		LocalVector<int> reach_particles; // free particles near the held ones, and the max distance they get on top
+		LocalVector<float> reach_extra;
+		// Per held particle: its tether anchor (a pinned particle, or -1) and how far from it the hold may take it.
+		LocalVector<int> anchors;
+		LocalVector<float> leash;
+	};
+	Grab grabs[MAX_GRABS];
+	// The particle data as built (attachments applied) and as last sent (grabs applied).
+	PackedFloat32Array base_rest, base_rest_normals, base_skin_w;
+	PackedInt32Array base_skin_idx;
+	PackedFloat32Array live_rest, live_rest_normals, live_skin_w;
+	PackedInt32Array live_skin_idx;
+	PackedFloat32Array relax; // per particle: max distance on top left over from a release, fading out
+	PackedFloat32Array base_tethers; // per particle: anchor (as float bits, ~0u = none), rest distance to it
+	bool relaxing = false;
+	int _grab_bone(int p_slot) const { return bind_bones.size() + attachment_ids.size() + p_slot; }
+	int _find_grab(ObjectID p_node) const;
+	Vector3 _animated_position(int p_particle, Vector3 *r_normal = nullptr) const;
+	void _refresh_max_distances();
+	void _release_slot(int p_slot);
+	void _update_grabs(double p_delta);
+	Transform3D _limit_grab(const Grab &p_grab, const Transform3D &p_xform) const;
 	Transform3D skeleton_xform; // where the skeleton is drawn, as last placed
 	PackedFloat32Array captured_bones; // per skin bind: skeleton_xform * global pose * bind pose (mat4)
 	PackedFloat32Array captured_capsules; // per capsule: a.xyz ra, b.xyz rb (world)
 	PackedFloat32Array captured_boxes; // per box: center.xyz active, half-axes x, y, z (world)
 	bool has_capture = false;
+	// Editor preview (PhysXClothEditorPreview): whether this cloth was built for it, and the Reset count it last saw.
+	bool preview_started = false;
+	uint32_t preview_resets = 0;
 	uint64_t last_step_frame = 0;
 	// Game time (the process delta, so Engine.time_scale and pausing apply) not yet simulated; a step consumes it.
 	double pending_delta = 0.0;
@@ -261,6 +305,20 @@ public:
 	void set_physical_bone_skip(const PackedStringArray &p_bones);
 	PackedStringArray get_physical_bone_skip() const { return physical_bone_skip; }
 	void set_body_capsules(const Array &p_capsules);
+	void set_attachments(const TypedArray<NodePath> &p_attachments);
+	TypedArray<NodePath> get_attachments() const { return attachments; }
+	void set_attachment_radius(float p_radius);
+	float get_attachment_radius() const { return attachment_radius; }
+	void set_attachment_reach(float p_reach);
+	float get_attachment_reach() const { return attachment_reach; }
+	PackedInt32Array get_attached_particles(int p_attachment) const;
+	// Runtime grabbing: the free particles within p_radius of the node follow it until released.
+	int grab(Node3D *p_node, float p_radius);
+	void release(Node3D *p_node);
+	void release_all();
+	PackedInt32Array get_grabbed_particles(Node3D *p_node) const;
+	PackedVector3Array get_particle_positions() const;
+	Vector3 limit_grab_position(Node3D *p_node, const Vector3 &p_position) const;
 	void set_simulating(bool p_simulating);
 	bool is_simulating() const { return simulating; }
 

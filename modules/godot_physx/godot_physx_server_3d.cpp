@@ -1129,6 +1129,20 @@ void GodotPhysXServer3D::cloth_set_params(RID p_cloth, real_t p_thickness, real_
 	cloth->set_params(p_thickness, p_density, p_stretch, p_bend, p_damping, p_collision_mask);
 }
 
+void GodotPhysXServer3D::cloth_set_max_speed(RID p_cloth, real_t p_max_speed) {
+	QUEUE_UNLESS_SAFE(cloth_set_max_speed(p_cloth, p_max_speed))
+	GodotPhysXCloth3D *cloth = cloth_owner.get_or_null(p_cloth);
+	ERR_FAIL_NULL(cloth);
+	cloth->set_max_speed(p_max_speed);
+}
+
+void GodotPhysXServer3D::cloth_set_iterations(RID p_cloth, int p_iterations) {
+	QUEUE_UNLESS_SAFE(cloth_set_iterations(p_cloth, p_iterations))
+	GodotPhysXCloth3D *cloth = cloth_owner.get_or_null(p_cloth);
+	ERR_FAIL_NULL(cloth);
+	cloth->set_iterations(p_iterations);
+}
+
 void GodotPhysXServer3D::cloth_build(RID p_cloth, const Vector<Vector3> &p_positions, const Vector<int32_t> &p_indices, const Transform3D &p_xform) {
 	QUEUE_UNLESS_SAFE(cloth_build(p_cloth, p_positions, p_indices, p_xform))
 	GodotPhysXCloth3D *cloth = cloth_owner.get_or_null(p_cloth);

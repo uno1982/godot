@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="PhysXClothGrabber3D" inherits="Node3D" api_type="core" experimental="How it takes hold, its settings and how it stops at the cloth's limit may still change." xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Picks up part of a [PhysXCloth3D] or [PhysXSkinnedCloth3D] and carries it, provided by the PhysX module.
+	</brief_description>
+	<description>
+		While [member grabbing] is on, the vertices (a skinned cloth's particles) of [member cloth] within [member radius] of this node follow it, keeping their offset in its space, until [member grabbing] is turned off. A [PhysXSkinnedCloth3D] goes back to following its animation when let go. Place it under a hand bone, a camera or a pickup point and switch [member grabbing] from gameplay code, or keyframe its position and [member grabbing] in an [AnimationPlayer] to carry cloth around and drop it.
+		When [member grabbing] is on and nothing is held (the cloth was out of reach, or was reset), the grabber tries again every physics frame, so it takes hold as soon as the cloth comes within [member radius]. It only acts while the game runs, not in the editor.
+		[codeblock]
+		# A hand that picks the blanket up on click and drops it on release.
+		func _unhandled_input(event):
+		    if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		        $Hand/ClothGrabber.grabbing = event.pressed
+		[/codeblock]
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_held_vertex_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of cloth vertices (or skinned cloth particles) held, as of the last physics frame.
+			</description>
+		</method>
+		<method name="is_holding" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] when the grabber holds part of the cloth.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="cloth" type="NodePath" setter="set_cloth" getter="get_cloth" default="NodePath(&quot;&quot;)">
+			The [PhysXCloth3D] or [PhysXSkinnedCloth3D] to grab.
+		</member>
+		<member name="grabbing" type="bool" setter="set_grabbing" getter="is_grabbing" default="false">
+			When on, holds the cloth near this node; turning it off lets go, and the cloth falls freely from where it is.
+		</member>
+		<member name="stop_at_cloth_limit" type="bool" setter="set_stop_at_cloth_limit" getter="is_stop_at_cloth_limit" default="true">
+			Holding a [PhysXSkinnedCloth3D], the grabber goes no further than the cloth lets the held part go: moved past that (by a script following the mouse, say), it's put back at the limit every frame, so it stops where the cloth does instead of running ahead of it. A script that moves the grabber every frame (following the mouse, say) should pass the position through [method PhysXSkinnedCloth3D.limit_grab_position] itself before setting it: put back only later in the frame, the grabber can show at the unlimited position first and flicker between the two. A [PhysXCloth3D] has no such limit.
+		</member>
+		<member name="radius" type="float" setter="set_radius" getter="get_radius" default="0.1">
+			Distance in meters from this node's origin within which cloth vertices are taken when it grabs. A larger radius holds a wider patch of the cloth.
+		</member>
+	</members>
+	<signals>
+		<signal name="grabbed">
+			<param index="0" name="vertex_count" type="int" />
+			<description>
+				Emitted when the grabber takes hold of the cloth, with the number of vertices held.
+			</description>
+		</signal>
+		<signal name="released">
+			<description>
+				Emitted when the grabber lets go of the cloth it held.
+			</description>
+		</signal>
+	</signals>
+</class>

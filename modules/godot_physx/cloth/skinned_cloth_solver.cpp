@@ -282,6 +282,49 @@ void SkinnedClothSolverGPU::rt_reset(Ref<SkinnedClothSolverGPU> p_self) {
 	needs_reset = true;
 }
 
+void SkinnedClothSolverGPU::rt_read_positions(Ref<SkinnedClothSolverGPU> p_self) {
+	readback.clear();
+	if (rd == nullptr || !built.is_set() || buf_pos.is_null()) {
+		return;
+	}
+	const Vector<uint8_t> bytes = rd->buffer_get_data(buf_pos);
+	readback.resize(bytes.size() / 4);
+	memcpy(readback.ptrw(), bytes.ptr(), readback.size() * 4);
+}
+
+void SkinnedClothSolverGPU::rt_update_particles(Ref<SkinnedClothSolverGPU> p_self, PackedFloat32Array p_rest, PackedFloat32Array p_rest_normals, PackedInt32Array p_skin_idx, PackedFloat32Array p_skin_w) {
+	if (rd == nullptr || !built.is_set()) {
+		return;
+	}
+	const int size = particle_count * 16;
+	if (p_rest.size() * 4 == size) {
+		rd->buffer_update(buf_rest, 0, size, p_rest.ptr());
+	}
+	if (p_rest_normals.size() * 4 == size) {
+		rd->buffer_update(buf_rest_normal, 0, size, p_rest_normals.ptr());
+	}
+	if (p_skin_idx.size() * 4 == size) {
+		rd->buffer_update(buf_skin_idx, 0, size, p_skin_idx.ptr());
+	}
+	if (p_skin_w.size() * 4 == size) {
+		rd->buffer_update(buf_skin_w, 0, size, p_skin_w.ptr());
+	}
+}
+
+void SkinnedClothSolverGPU::rt_set_targets(Ref<SkinnedClothSolverGPU> p_self, PackedInt32Array p_particles, PackedFloat32Array p_targets) {
+	if (rd == nullptr || !built.is_set() || p_targets.size() < p_particles.size() * 3) {
+		return;
+	}
+	for (int k = 0; k < p_particles.size(); k++) {
+		const int p = p_particles[k];
+		if (p < 0 || p >= particle_count) {
+			continue;
+		}
+		const float t[4] = { p_targets[k * 3], p_targets[k * 3 + 1], p_targets[k * 3 + 2], 0.0f };
+		rd->buffer_update(buf_target, p * 16, 16, t);
+	}
+}
+
 void SkinnedClothSolverGPU::rt_step(Ref<SkinnedClothSolverGPU> p_self, PackedFloat32Array p_bones, PackedFloat32Array p_capsules, PackedFloat32Array p_boxes, PackedFloat32Array p_params, int p_substeps) {
 	if (rd == nullptr || !built.is_set() || uniform_set.is_null()) {
 		return;
@@ -467,6 +510,33 @@ void SkinnedClothSolver::reset() {
 		return;
 	}
 	_dispatch(callable_mp(gpu.ptr(), &SkinnedClothSolverGPU::rt_reset).bind(gpu));
+}
+
+PackedFloat32Array SkinnedClothSolver::read_positions() {
+	if (gpu.is_null()) {
+		return PackedFloat32Array();
+	}
+	_dispatch(callable_mp(gpu.ptr(), &SkinnedClothSolverGPU::rt_read_positions).bind(gpu));
+	if (!gpu->local) {
+		RenderingServer::get_singleton()->sync();
+	}
+	PackedFloat32Array out = gpu->readback;
+	gpu->readback.clear();
+	return out;
+}
+
+void SkinnedClothSolver::update_particles(const PackedFloat32Array &p_rest, const PackedFloat32Array &p_rest_normals, const PackedInt32Array &p_skin_idx, const PackedFloat32Array &p_skin_w) {
+	if (gpu.is_null()) {
+		return;
+	}
+	_dispatch(callable_mp(gpu.ptr(), &SkinnedClothSolverGPU::rt_update_particles).bind(gpu, p_rest, p_rest_normals, p_skin_idx, p_skin_w));
+}
+
+void SkinnedClothSolver::set_targets(const PackedInt32Array &p_particles, const PackedFloat32Array &p_targets) {
+	if (gpu.is_null() || p_particles.is_empty()) {
+		return;
+	}
+	_dispatch(callable_mp(gpu.ptr(), &SkinnedClothSolverGPU::rt_set_targets).bind(gpu, p_particles, p_targets));
 }
 
 RID SkinnedClothSolver::get_position_texture_rd_rid() const {

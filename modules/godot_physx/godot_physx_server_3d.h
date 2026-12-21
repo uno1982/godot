@@ -360,6 +360,8 @@ public:
 	void cloth_build(RID p_cloth, const Vector<Vector3> &p_positions, const Vector<int32_t> &p_indices, const Transform3D &p_xform);
 	void cloth_set_pinned(RID p_cloth, const Vector<int32_t> &p_pinned);
 	void cloth_set_pin_targets(RID p_cloth, const Vector<Vector3> &p_world_targets);
+	void cloth_set_max_speed(RID p_cloth, real_t p_max_speed); // m/s, 0 = no limit
+	void cloth_set_iterations(RID p_cloth, int p_iterations); // solver position iterations (substeps) per step
 	void cloth_apply_wind(RID p_cloth, const Vector3 &p_wind, real_t p_drag, real_t p_lift, real_t p_dt);
 	bool cloth_is_ready(RID p_cloth) const;
 	int cloth_get_mesh(RID p_cloth, PackedVector3Array &r_positions, PackedInt32Array &r_indices, uint32_t &r_version) const;

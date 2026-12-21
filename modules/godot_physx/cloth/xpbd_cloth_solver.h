@@ -96,6 +96,17 @@ public:
 	void set_pin_target(int p_vertex, const Vector3 &p_world_pos);
 	void clear_pin_target(int p_vertex);
 
+	// World contacts, found once per step by the caller and enforced in every substep, so a fast vertex is held
+	// out of a surface instead of sinking in and being pushed back out afterwards (which flings its neighbors).
+	void clear_contacts();
+	void set_contact(int p_vertex, const Vector3 &p_point, const Vector3 &p_normal);
+	bool has_contact(int p_vertex) const { return p_vertex >= 0 && p_vertex < (int)contact.size() && contact[p_vertex] != 0; }
+	// True when the last step had to hold the vertex out of its contact surface (it is touching it).
+	bool is_touching(int p_vertex) const { return p_vertex >= 0 && p_vertex < (int)contact.size() && contact[p_vertex] == 2; }
+	const Vector3 &get_contact_normal(int p_vertex) const { return contact_normal[p_vertex]; }
+	const Vector3 &get_contact_point(int p_vertex) const { return contact_point[p_vertex]; }
+	float contact_radius = 0.0f; // distance kept from a contact surface
+
 	// Advance the simulation. p_wind is a world-space air velocity.
 	void step(float p_dt, const Vector3 &p_gravity, const Vector3 &p_wind);
 
@@ -127,6 +138,11 @@ private:
 	LocalVector<float> base_inv_mass; // inv_mass with pinning ignored
 	LocalVector<int> pinned; // 1 == pinned
 	LocalVector<Vector3> pin_target; // NaN component == no target
+	LocalVector<Vector3> pin_from; // where each pinned vertex starts the step, to reach its target over the substeps
+	LocalVector<Vector3> aero_dv; // per-vertex drag change of one step, clamped before it is applied
+	LocalVector<uint8_t> contact; // 1 == contact plane set for this step
+	LocalVector<Vector3> contact_point;
+	LocalVector<Vector3> contact_normal;
 	LocalVector<DistanceConstraint> constraints;
 	LocalVector<int> indices;
 

@@ -73,6 +73,7 @@ private:
 	float bend_stiffness = 0.1;
 	float damping = 0.03;
 	float density = 0.2;
+	float max_speed = 50.0f; // m/s per vertex, 0 = no limit
 
 	bool wind_enabled = true;
 	NodePath wind_area; // optional Area3D whose wind settings drive the cloth
@@ -90,6 +91,9 @@ private:
 	float friction = 0.4; // 0..1, tangential velocity bled off on contact
 
 	bool simulating = true;
+	// Editor preview (PhysXClothEditorPreview): whether it moved the cloth off its rest shape, the Reset count it last saw.
+	bool preview_moved = false;
+	uint32_t preview_resets = 0;
 
 	XPBDClothSolver solver; // CPU fallback
 	RID gpu_cloth; // GodotPhysXCloth3D RID when the GPU (PxDeformableSurface) path is in use
@@ -98,6 +102,14 @@ private:
 	double wind_time = 0.0;
 	Transform3D last_anchor_xform;
 	LocalVector<int> pinned_index_cache; // resolved pin set (mode + explicit)
+
+	// Runtime grabs: vertices held by a node, at fixed offsets in its space.
+	struct Grab {
+		ObjectID node;
+		LocalVector<int> vertices;
+		LocalVector<Vector3> offsets;
+	};
+	LocalVector<Grab> grabs;
 
 	PackedVector3Array render_verts;
 	PackedVector3Array render_normals;
@@ -110,8 +122,12 @@ private:
 	void _apply_solver_settings();
 	bool _try_build_gpu();
 	void _resolve_pins();
+	void _push_pins(); // pin set = resolved pins + grabbed vertices
+	Vector3 _vertex_world(int p_vertex) const; // current simulated position
+	int _find_grab(ObjectID p_node) const;
 	void _step(double p_delta);
-	void _collide();
+	void _find_contacts(float p_dt); // contact planes for this step, held in every substep
+	void _apply_friction();
 	void _update_mesh(); // CPU: from the solver
 	void _update_gpu_mesh(); // GPU: from the server readback
 	Vector3 _sample_wind(double p_delta);
@@ -146,6 +162,8 @@ public:
 	float get_bend_stiffness() const { return bend_stiffness; }
 	void set_damping(float p_v);
 	float get_damping() const { return damping; }
+	void set_max_speed(float p_v);
+	float get_max_speed() const { return max_speed; }
 	void set_density(float p_v);
 	float get_density() const { return density; }
 
@@ -184,6 +202,12 @@ public:
 	int get_vertex_count() const { return solver.vertex_count(); }
 	// Local-space positions of the currently pinned vertices (for the editor gizmo).
 	PackedVector3Array get_pinned_positions() const;
+	// Runtime grabbing: the free vertices within p_radius of the node follow it until released.
+	int grab(Node3D *p_node, float p_radius);
+	void release(Node3D *p_node);
+	void release_all();
+	PackedInt32Array get_grabbed_vertices(Node3D *p_node) const;
+	PackedVector3Array get_vertex_positions() const;
 	// True when the GPU (PhysX deformable-surface) path is in use.
 	bool is_gpu_accelerated() const { return gpu_cloth.is_valid(); }
 

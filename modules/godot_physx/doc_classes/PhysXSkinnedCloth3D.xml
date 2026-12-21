@@ -19,6 +19,13 @@
 				The automatic max distances, one per vertex of [member surface]: [code]0[/code] at and above [member pin_height], rising linearly to [member max_distance] at the mesh's lowest point. Empty if the source mesh can't be found.
 			</description>
 		</method>
+		<method name="get_attached_particles" qualifiers="const">
+			<return type="PackedInt32Array" />
+			<param index="0" name="attachment" type="int" />
+			<description>
+				The particles the [param attachment]-th node of [member attachments] holds, as built (empty while the cloth isn't built). An attachment that isn't a [Node3D] is skipped, so the indices count only the nodes found.
+			</description>
+		</method>
 		<method name="get_body_capsules" qualifiers="const">
 			<return type="Array" />
 			<description>
@@ -43,10 +50,23 @@
 				The air velocity the cloth last stepped with, in m/s: [member wind], [member wind_area] and [member wind_turbulence] together.
 			</description>
 		</method>
+		<method name="get_grabbed_particles" qualifiers="const">
+			<return type="PackedInt32Array" />
+			<param index="0" name="node" type="Node3D" />
+			<description>
+				The particles [param node] holds since [method grab] (empty if it holds none).
+			</description>
+		</method>
 		<method name="get_particle_count" qualifiers="const">
 			<return type="int" />
 			<description>
 				The number of simulated particles: the surface's vertices with seams (split UV/normal vertices at the same position) welded together.
+			</description>
+		</method>
+		<method name="get_particle_positions" qualifiers="const">
+			<return type="PackedVector3Array" />
+			<description>
+				Where the cloth's particles are now, in world space (empty until the cloth has been simulated). For picking a spot on the cloth (the particle nearest a mouse ray, to [method grab] there) and the like. It reads them back from the GPU and waits for it: call it on an event (a click), not every frame.
 			</description>
 		</method>
 		<method name="get_render_instance" qualifiers="const">
@@ -61,10 +81,39 @@
 				For each vertex of the render copy (the source surface's vertices, in order), the particle it's drawn from, as built; empty while the cloth isn't built. With [method get_render_instance], a script that draws the garment itself can find both without reading the mesh back from the GPU.
 			</description>
 		</method>
+		<method name="grab">
+			<return type="int" />
+			<param index="0" name="node" type="Node3D" />
+			<param index="1" name="radius" type="float" />
+			<description>
+				Makes [param node] hold the free particles that are currently within [param radius] meters of its origin, while the game runs: they keep their offset in the node's space and follow it until [method release], as the particles of an attachment do. Around them, within [member attachment_reach], the cloth is free of its max distances, so it can be lifted off the body. Particles pinned to the animation, held by an attachment or by another node are left alone. Returns the number of particles taken (0 if none were in reach, or the cloth hasn't been simulated yet). Grabbing again with the same node replaces its previous grab. Up to 4 nodes can hold the cloth at once.
+				Reading where the particles are waits for the GPU once, so grab on an event (a click, a pickup), not every frame. Grabs are dropped when the cloth is rebuilt and when [param node] is freed. [PhysXClothGrabber3D] does this from a property.
+				The held particles go no further from the body than the cloth lets them hang (see [method limit_grab_position]): pulled past that, they stop there. The particles are taken around where [param node] is now. With physics interpolation on, call [method Node.reset_physics_interpolation] on a node you move onto the cloth in one jump: the held particles follow it as it's drawn, which would otherwise sweep in from where it was.
+			</description>
+		</method>
+		<method name="limit_grab_position" qualifiers="const">
+			<return type="Vector3" />
+			<param index="0" name="node" type="Node3D" />
+			<param index="1" name="position" type="Vector3" />
+			<description>
+				Where [param node]'s grab can go, nearest to [param position]: no further than the held particles may hang from the body (each one's tether to the nearest particle pinned to the animation, as the cloth's own limit). The cloth keeps its grabs within this itself; use it to stop the grabbing node there too, so it doesn't run ahead of the cloth. Returns [param position] when [param node] holds nothing. [PhysXClothGrabber3D] does this with [member PhysXClothGrabber3D.stop_at_cloth_limit].
+			</description>
+		</method>
 		<method name="rebuild">
 			<return type="void" />
 			<description>
 				Rebuilds the cloth from the source mesh on the next frame (after changing the mesh or its painted distances).
+			</description>
+		</method>
+		<method name="release">
+			<param index="0" name="node" type="Node3D" />
+			<description>
+				Lets go of what [param node] holds. The released particles go back to following the animation; their max distances, and those around them, ease back over about a second, so the cloth falls back onto the body instead of snapping to it.
+			</description>
+		</method>
+		<method name="release_all">
+			<description>
+				Lets go of every grab (see [method release]).
 			</description>
 		</method>
 		<method name="reset">
@@ -92,6 +141,25 @@
 	<members>
 		<member name="animation_drive" type="float" setter="set_animation_drive" getter="get_animation_drive" default="0.0">
 			How strongly free cloth is pulled back toward its animated shape: the fraction of the way back per 1/60 s, [code]0..1[/code]. [code]0[/code] lets the cloth move freely within its max distances; around [code]0.1[/code]-[code]0.2[/code] keeps a long robe or skirt close to its authored shape (instead of collapsing into folds between the legs) while it still swings. [code]1[/code] follows the animation exactly.
+		</member>
+		<member name="attachment_reach" type="float" setter="set_attachment_reach" getter="get_attachment_reach" default="0.6">
+			How far (meters, on the garment as built) around the particles an attachment holds the cloth is free of its max distances, so a lifted part can follow the hold past them instead of stopping there and stretching away from it. The room fades back to each particle's own max distance at this distance. [code]0[/code] keeps every max distance. Particles pinned to the animation (max distance [code]0[/code]) stay pinned. The same room is given around particles held by [method grab], measured where the cloth is when grabbed. Changing it rebuilds the cloth.
+		</member>
+		<member name="attachment_radius" type="float" setter="set_attachment_radius" getter="get_attachment_radius" default="0.1">
+			How far (meters) from an attachment's node the cloth's particles are taken by it, when the cloth is built. Changing it rebuilds the cloth.
+		</member>
+		<member name="attachments" type="NodePath[]" setter="set_attachments" getter="get_attachments" default="[]">
+			Nodes ([Node3D], e.g. a [Marker3D]) that hold the cloth. When the cloth is built, the particles within [member attachment_radius] of each node, where the animation has them then, are fixed to it: they keep their offset to the node and follow it exactly from then on, and the rest of the cloth hangs from them. Move or animate the node (with an [AnimationPlayer], a script, or as a child of something that moves) to drag that part of the cloth. A particle near two nodes goes to the first.
+			Changing the list rebuilds the cloth (it starts again from the animated pose). Place the nodes before the cloth is built: on the garment, where it should be held.
+			[codeblock]
+			# Lift the hem's front by a marker placed on it.
+			var hand := Marker3D.new()
+			character.add_child(hand)
+			hand.global_position = Vector3(0, 0.6, 0.25)
+			$PhysXSkinnedCloth3D.attachments = [$PhysXSkinnedCloth3D.get_path_to(hand)]
+			# Later, every frame or from an animation:
+			hand.global_position.y += 0.3
+			[/codeblock]
 		</member>
 		<member name="backstop" type="float" setter="set_backstop" getter="get_backstop" default="0.02">
 			How far (meters) the cloth may sink inward past its animated position, measured along the animated surface's normal. Keeps clothing on the outside of the body even where the body capsules don't quite fit. A negative value turns it off.

@@ -269,10 +269,7 @@ void PhysXVehicle3D::_notification(int p_what) {
 			v.commandState.steer = (PxReal)steer;
 			v.transmissionCommandState.gear = reverse ? PxVehicleDirectDriveTransmissionCommandState::eREVERSE : PxVehicleDirectDriveTransmissionCommandState::eFORWARD;
 			_engine_controls();
-			// The space's gravity, which can change while running.
-			if (GodotPhysXSpace3D *space = GodotPhysXServer3D::get_singleton()->get_space(get_world_3d()->get_space())) {
-				impl->simulationContext.gravity = to_px(space->get_gravity());
-			}
+			_refresh_environment(); // (gravity can change while running)
 			v.step((PxReal)get_physics_process_delta_time(), impl->simulationContext);
 			// v.rigidBodyState.pose is CoM-relative, not the actor's real
 			// origin (confirmed directly by comparing it against a raw

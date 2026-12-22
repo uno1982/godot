@@ -89,6 +89,12 @@ private:
 	physx::PxRigidActor *px_actor = nullptr;
 	// set_vehicle_actor(): the PhysX vehicle chassis this body stands for (it has no actor of its own then).
 	physx::PxRigidDynamic *vehicle_actor = nullptr;
+	GodotPhysXSpace3D *vehicle_space = nullptr; // the chassis actor's space, told when the actor goes
+	// What the areas a vehicle is in make its gravity and wind (set by its space each step; a vehicle applies them
+	// itself).
+	bool in_force_area = false;
+	Vector3 area_gravity;
+	Vector3 area_wind;
 
 	LocalVector<ShapeRef> shapes;
 	// The PhysX shape built for each entry of `shapes` (nullptr: disabled, invalid, a separation ray, or a mesh a
@@ -220,8 +226,20 @@ public:
 	// server body. Each keeps a body with no shapes, space or actor of its own as its identity. Bound here, the
 	// chassis actor's userData points at it, so scene queries, motion tests, contacts and collision exceptions see
 	// the vehicle as this body: its RID, layer and mask, the node's instance ID, the chassis's pose and velocity.
-	void set_vehicle_actor(physx::PxRigidDynamic *p_actor);
+	void set_vehicle_actor(physx::PxRigidDynamic *p_actor, GodotPhysXSpace3D *p_space = nullptr);
 	bool is_vehicle_proxy() const { return vehicle_actor != nullptr; }
+	// A vehicle's gravity and wind from the areas it is in; left as they are (the space's gravity, no wind) in none.
+	void set_area_forces(bool p_in_area, const Vector3 &p_gravity = Vector3(), const Vector3 &p_wind = Vector3()) {
+		in_force_area = p_in_area;
+		area_gravity = p_gravity;
+		area_wind = p_wind;
+	}
+	void get_area_forces(Vector3 &r_gravity, Vector3 &r_wind) const {
+		if (in_force_area) {
+			r_gravity = area_gravity;
+			r_wind = area_wind;
+		}
+	}
 
 	void set_mode(PS3DE::BodyMode p_mode);
 	PS3DE::BodyMode get_mode() const { return mode; }

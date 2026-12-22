@@ -715,6 +715,14 @@ that overlap the area, each physics step, folded across overlapping areas in
   and Jolt apply area wind only to `SoftBody3D`; this backend also applies it to
   rigid bodies.
 
+A body resting in an area can fall asleep; changing the area's gravity or wind,
+or an area moving onto or off it, wakes it.
+
+The PhysX vehicles (`PhysXVehicle3D`, `PhysXMotorcycle3D`, `PhysXTank3D`) take
+part too: areas report them (the vehicle node is the body), and an area's
+gravity and wind act on them. Area damping doesn't: a vehicle keeps its own
+handling.
+
 ## GPU fluid — `PhysXParticleFluid3D`
 
 A `GeometryInstance3D`-derived node that fills a box region with GPU position-

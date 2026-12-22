@@ -236,10 +236,7 @@ void PhysXTank3D::_notification(int p_what) {
 			}
 			VehicleTrack &v = impl->vehicle;
 			v.setDriverInput((PxReal)left_ratio, (PxReal)right_ratio, (PxReal)brake);
-			// The space's gravity, which can change while running.
-			if (GodotPhysXSpace3D *space = GodotPhysXServer3D::get_singleton()->get_space(get_world_3d()->get_space())) {
-				impl->simulationContext.gravity = to_px(space->get_gravity());
-			}
+			_refresh_environment(); // (gravity can change while running)
 			v.step((PxReal)get_physics_process_delta_time(), impl->simulationContext);
 			// Same CoM-vs-actor-origin frame notes as PhysXVehicle3D/
 			// PhysXMotorcycle3D's own identical code -- see PhysXVehicle3D's

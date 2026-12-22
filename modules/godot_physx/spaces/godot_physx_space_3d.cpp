@@ -202,8 +202,8 @@ public:
 			// (PhysX does not report trigger-trigger pairs).
 			GodotPhysXArea3D *area = static_cast<GodotPhysXArea3D *>(tp.triggerActor->userData);
 			GodotPhysXBody3D *body = static_cast<GodotPhysXBody3D *>(tp.otherActor->userData);
-			// Not vehicles yet: an area would also apply its gravity and damping to the stand-in body.
-			if (!area || !body || body->is_vehicle_proxy()) {
+			// A vehicle is its stand-in body here (GodotPhysXBody3D::set_vehicle_actor()).
+			if (!area || !body) {
 				continue;
 			}
 			const bool entered = tp.status & PxPairFlag::eNOTIFY_TOUCH_FOUND;
@@ -570,6 +570,16 @@ void GodotPhysXSpace3D::body_removed_from_areas(GodotPhysXBody3D *p_body) {
 	area_forces_dirty = true;
 }
 
+void GodotPhysXSpace3D::vehicle_proxy_gone(GodotPhysXBody3D *p_body) {
+	for (GodotPhysXArea3D *area : areas) {
+		area->body_actor_gone(p_body);
+		area->body_removed(p_body);
+	}
+	area_force_bodies.erase(p_body);
+	area_damped_bodies.erase(p_body);
+	area_forces_dirty = true;
+}
+
 void GodotPhysXSpace3D::update_area_role(GodotPhysXArea3D *p_area) {
 	if (!areas.has(p_area)) {
 		return;
@@ -751,6 +761,7 @@ void GodotPhysXSpace3D::_rebuild_area_force_bodies() {
 	for (const KeyValue<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>> &E : before) {
 		if (!area_force_bodies.has(E.key)) {
 			E.key->set_sleep_state(false);
+			E.key->set_area_forces(false); // (a vehicle: back to the space's gravity)
 		}
 	}
 	// Bodies that left every overriding area go back to the defaults.
@@ -772,15 +783,18 @@ void GodotPhysXSpace3D::_apply_area_overrides() {
 
 	for (const KeyValue<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>> &E : area_force_bodies) {
 		GodotPhysXBody3D *body = E.key;
-		// A sleeping body is left alone (its damping was set while it was awake): it can stay asleep.
-		if (body->is_sleeping()) {
-			continue;
-		}
-		if (body->get_mode() != PS3DE::BODY_MODE_RIGID && body->get_mode() != PS3DE::BODY_MODE_RIGID_LINEAR) {
-			continue;
-		}
-		if (body->is_omitting_force_integration()) {
-			continue; // the node's own callback is the only force source
+		const bool vehicle = body->is_vehicle_proxy();
+		if (!vehicle) {
+			// A sleeping body is left alone (its damping was set while it was awake): it can stay asleep.
+			if (body->is_sleeping()) {
+				continue;
+			}
+			if (body->get_mode() != PS3DE::BODY_MODE_RIGID && body->get_mode() != PS3DE::BODY_MODE_RIGID_LINEAR) {
+				continue;
+			}
+			if (body->is_omitting_force_integration()) {
+				continue; // the node's own callback is the only force source
+			}
 		}
 		const LocalVector<GodotPhysXArea3D *> &list = E.value;
 
@@ -832,6 +846,12 @@ void GodotPhysXSpace3D::_apply_area_overrides() {
 					break;
 			}
 			wind += area->wind_at(pos);
+		}
+
+		if (vehicle) {
+			// A vehicle applies its gravity and wind itself, and keeps its own damping (its handling is tuned).
+			body->set_area_forces(true, grav, wind);
+			continue;
 		}
 
 		// Gravity delta relative to what the scene already gives the body (the

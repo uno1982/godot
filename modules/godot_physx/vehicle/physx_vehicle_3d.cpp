@@ -190,7 +190,7 @@ bool PhysXVehicle3D::_build() {
 	const PxTransform pose = to_px(get_global_transform());
 	// Made and added where the scene may be touched, and waited for (see GodotPhysXServer3D::run_on_physics_thread()).
 	GodotPhysXServer3D::run_on_physics_thread([&]() {
-		if (!configure_vehicle4w(impl->vehicle, cfg, *physics, *scene, impl->simulationContext, impl->wheel_order)) {
+		if (!configure_vehicle4w(impl->vehicle, cfg, *physics, *scene, to_px(space->get_gravity()), impl->simulationContext, impl->wheel_order)) {
 			return;
 		}
 		Vehicle4W &v = impl->vehicle;
@@ -269,6 +269,10 @@ void PhysXVehicle3D::_notification(int p_what) {
 			v.commandState.steer = (PxReal)steer;
 			v.transmissionCommandState.gear = reverse ? PxVehicleDirectDriveTransmissionCommandState::eREVERSE : PxVehicleDirectDriveTransmissionCommandState::eFORWARD;
 			_engine_controls();
+			// The space's gravity, which can change while running.
+			if (GodotPhysXSpace3D *space = GodotPhysXServer3D::get_singleton()->get_space(get_world_3d()->get_space())) {
+				impl->simulationContext.gravity = to_px(space->get_gravity());
+			}
 			v.step((PxReal)get_physics_process_delta_time(), impl->simulationContext);
 			// v.rigidBodyState.pose is CoM-relative, not the actor's real
 			// origin (confirmed directly by comparing it against a raw

@@ -414,14 +414,17 @@ MeshInstance3D *PhysXSkinnedCloth3D::get_render_instance() const {
 // it is hidden. With other surfaces on the mesh (a body and its skirt in one
 // MeshInstance3D, as imported characters often are), only that surface: an
 // override material that draws nothing (no shadow either). The user's own
-// override on it is put back when the cloth goes.
+// override on it is put back when the cloth goes. A source the user had hidden
+// is left alone, so it stays hidden.
 void PhysXSkinnedCloth3D::_hide_source(MeshInstance3D *p_source) {
 	hid_source_node = false;
 	hidden_surface = -1;
 	saved_surface_override.unref();
 	if (p_source->get_mesh().is_null() || p_source->get_mesh()->get_surface_count() <= 1) {
-		p_source->set_visible(false);
-		hid_source_node = true;
+		if (p_source->is_visible()) {
+			p_source->set_visible(false);
+			hid_source_node = true;
+		}
 		return;
 	}
 	if (hide_material.is_null()) {

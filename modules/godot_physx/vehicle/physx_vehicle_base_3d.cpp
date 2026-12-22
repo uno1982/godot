@@ -110,6 +110,10 @@ void PhysXVehicleBase3D::set_center_of_mass_mode(CenterOfMassMode p_mode) {
 		return;
 	}
 	center_of_mass_mode = p_mode;
+	if (center_of_mass_mode == CENTER_OF_MASS_MODE_AUTO) {
+		// As RigidBody3D: the custom value goes, so it isn't saved (set on load, it would fail in Auto mode).
+		center_of_mass = Vector3();
+	}
 	notify_property_list_changed();
 	_rebuild_if_live();
 }

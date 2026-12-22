@@ -164,7 +164,7 @@
 			Whether the vehicle is allowed to sleep after remaining below the PhysX space's configured sleep thresholds. The global [code]physics/physx_3d/simulation/allow_sleep[/code] project setting can disable sleeping for all PhysX bodies.
 		</member>
 		<member name="center_of_mass" type="Vector3" setter="set_center_of_mass" getter="get_center_of_mass" default="Vector3(0, 0, 0)">
-			The vehicle center of mass in the vehicle's local coordinates when [member center_of_mass_mode] is [code]Custom[/code]. Lowering the Y coordinate can make the vehicle more resistant to rollover. In [code]Auto[/code] mode, the center of mass follows the chassis [CollisionShape3D] child position.
+			The vehicle center of mass in the vehicle's local coordinates when [member center_of_mass_mode] is [code]Custom[/code]. Lowering the Y coordinate can make the vehicle more resistant to rollover. In [code]Auto[/code] mode, the center of mass follows the chassis [CollisionShape3D] child position. Switching back to [code]Auto[/code] resets this to [code]Vector3(0, 0, 0)[/code], as [member RigidBody3D.center_of_mass] does.
 		</member>
 		<member name="center_of_mass_mode" type="int" setter="set_center_of_mass_mode" getter="get_center_of_mass_mode" enum="PhysXVehicleBase3D.CenterOfMassMode" default="0">
 			Whether to derive the center of mass from the chassis [CollisionShape3D] position ([code]Auto[/code]) or use [member center_of_mass] directly ([code]Custom[/code]).

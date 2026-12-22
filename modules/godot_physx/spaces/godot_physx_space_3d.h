@@ -253,6 +253,8 @@ public:
 	// After an area's callbacks or overrides changed.
 	void update_area_role(GodotPhysXArea3D *p_area);
 	bool is_override_area(GodotPhysXArea3D *p_area) const { return override_areas.has(p_area); }
+	// A vehicle's chassis actor is going (the vehicle rebuilt or removed): the areas it was in report it leaving.
+	void vehicle_proxy_gone(GodotPhysXBody3D *p_body);
 	// An area's overlaps, priority or override modes changed: which areas act on which bodies is worked out again.
 	void area_forces_changed() { area_forces_dirty = true; }
 	void unregister_area(GodotPhysXArea3D *p_area);

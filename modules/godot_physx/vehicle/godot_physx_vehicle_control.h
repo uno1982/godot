@@ -106,6 +106,8 @@ private: \
 	void _control_built(); \
 	void _control_unbind(); \
 	void _control_free(); \
+	/* Before each step: gravity from the space or the areas the vehicle is in, and their wind as a force. */ \
+	void _refresh_environment(); \
 	/* Live multiplier on the tires' friction (terrain grip); the base values */ \
 	/* are the tires' own, stored when the vehicle is built. */ \
 	real_t tire_grip = 1.0; \
@@ -264,7 +266,8 @@ public:
 		if (GodotPhysXBody3D *body = _proxy_body()) { \
 			body->set_collision_layer(collision_layer); \
 			body->set_collision_mask(collision_mask); \
-			body->set_vehicle_actor(_control_body()); \
+			GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton(); \
+			body->set_vehicle_actor(_control_body(), is_inside_world() ? server->get_space(get_world_3d()->get_space()) : nullptr); \
 			impl->vehicle.wheelQueryFilter.self_body = body; \
 		} \
 	} \
@@ -280,6 +283,24 @@ public:
 			server->free_rid(proxy_rid); \
 		} \
 		proxy_rid = RID(); \
+	} \
+	void m_class::_refresh_environment() { \
+		GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton(); \
+		GodotPhysXSpace3D *space = server != nullptr && is_inside_world() ? server->get_space(get_world_3d()->get_space()) : nullptr; \
+		if (space == nullptr) { \
+			return; \
+		} \
+		Vector3 gravity = space->get_gravity(); \
+		Vector3 wind; \
+		if (const GodotPhysXBody3D *body = proxy_rid.is_valid() ? server->get_body(proxy_rid) : nullptr) { \
+			body->get_area_forces(gravity, wind); \
+		} \
+		impl->simulationContext.gravity = to_px(gravity); \
+		if (!wind.is_zero_approx()) { \
+			if (physx::PxRigidDynamic *b = _control_body()) { \
+				b->addForce(to_px(wind), physx::PxForceMode::eFORCE, false); \
+			} \
+		} \
 	} \
 	RID m_class::get_rid() const { \
 		_proxy_body(); \

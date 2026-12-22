@@ -1275,11 +1275,16 @@ PxRigidActor *GodotPhysXBody3D::_state_actor() const {
 	return px_actor ? px_actor : vehicle_actor;
 }
 
-void GodotPhysXBody3D::set_vehicle_actor(PxRigidDynamic *p_actor) {
+void GodotPhysXBody3D::set_vehicle_actor(PxRigidDynamic *p_actor, GodotPhysXSpace3D *p_space) {
 	if (vehicle_actor && vehicle_actor->userData == this) {
 		vehicle_actor->userData = nullptr;
 	}
+	if (vehicle_actor && vehicle_space) {
+		vehicle_space->vehicle_proxy_gone(this); // the areas it was in see it leave
+	}
 	vehicle_actor = p_actor;
+	vehicle_space = p_actor ? p_space : nullptr;
+	set_area_forces(false);
 	if (vehicle_actor) {
 		vehicle_actor->userData = this;
 		_apply_filter_data();

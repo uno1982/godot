@@ -662,7 +662,9 @@ inline bool configure_vehicle4w_engine(Vehicle4W &v, const Vehicle4WEngineConfig
 // per-wheel objects in cfg.wheels[] order (e.g. PhysXVehicle3D's own
 // PhysXVehicleWheel3D children) need this to know which of their own
 // objects corresponds to v.wheelLocalPoses[WHEEL_FL] etc. each tick.
-inline bool configure_vehicle4w(Vehicle4W &v, const Vehicle4WConfig &cfg, PxPhysics &physics, PxScene &scene, PxVehiclePhysXSimulationContext &out_context, PxU32 out_wheel_order[4]) {
+inline bool configure_vehicle4w(Vehicle4W &v, const Vehicle4WConfig &cfg, PxPhysics &physics, PxScene &scene, const PxVec3 &gravity, PxVehiclePhysXSimulationContext &out_context, PxU32 out_wheel_order[4]) {
+	// The space's gravity: the rest loads below come from its strength (a small floor keeps them nonzero).
+	const PxReal g = PxMax(gravity.magnitude(), 0.01f);
 	v.setToDefault();
 
 	// Godot's vehicle convention: forward = +Z (VehicleBody3D: "the local forward
@@ -797,7 +799,7 @@ inline bool configure_vehicle4w(Vehicle4W &v, const Vehicle4WConfig &cfg, PxPhys
 		// that direction rather than assuming +Y is "up" relative to the
 		// suspension.
 		const Vector3 travel_dir_local = w.basis.xform(Vector3(0.0f, -1.0f, 0.0f)).normalized();
-		const PxReal restLoadEstimate = v.suspensionForceParams[i].sprungMass * 9.81f;
+		const PxReal restLoadEstimate = v.suspensionForceParams[i].sprungMass * g;
 		const PxReal jounceAtRest = (w.suspension_stiffness > 0.0) ? PxClamp(restLoadEstimate / (PxReal)w.suspension_stiffness, 0.0f, (PxReal)w.suspension_travel) : 0.0f;
 		const Vector3 attachment_local = (w.position - cfg.chassis_com_local) - travel_dir_local * (real_t)((PxReal)w.suspension_travel - jounceAtRest);
 		v.suspensionParams[i].suspensionAttachment = PxTransform(to_px(attachment_local), to_px(w.basis.get_rotation_quaternion()));
@@ -818,7 +820,7 @@ inline bool configure_vehicle4w(Vehicle4W &v, const Vehicle4WConfig &cfg, PxPhys
 		v.tireForceParams[i].latStiffY = (PxReal)w.tire_lateral_stiffness;
 		v.tireForceParams[i].longStiff = (PxReal)w.tire_longitudinal_stiffness;
 		v.tireForceParams[i].camberStiff = (PxReal)w.tire_camber_stiffness;
-		v.tireForceParams[i].restLoad = v.suspensionForceParams[i].sprungMass * 9.81f;
+		v.tireForceParams[i].restLoad = v.suspensionForceParams[i].sprungMass * g;
 		// Peak grip at ~10% slip, falling off once fully locked/sliding --
 		// a flat curve here would mean a locked tire grips as well as a
 		// rolling one, which never produces a real skid.
@@ -938,7 +940,7 @@ inline bool configure_vehicle4w(Vehicle4W &v, const Vehicle4WConfig &cfg, PxPhys
 	out_context.setToDefault();
 	out_context.frame = v.frame;
 	out_context.scale = v.scale;
-	out_context.gravity = v.frame.getVrtAxis() * -9.81f;
+	out_context.gravity = gravity; // (the nodes refresh it every step)
 	out_context.physxScene = &scene;
 	out_context.physxUnitCylinderSweepMesh = nullptr;
 

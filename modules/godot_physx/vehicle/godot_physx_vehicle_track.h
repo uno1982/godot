@@ -590,7 +590,9 @@ struct VehicleTrackConfig {
 // exactly at X=0 is rejected -- a real tank never has a wheel on the
 // centerline, so this is treated as a real configuration error, not silently
 // guessed.
-inline bool configure_vehicle_track(VehicleTrack &v, const VehicleTrackConfig &cfg, PxPhysics &physics, PxScene &scene, PxVehiclePhysXSimulationContext &out_context) {
+inline bool configure_vehicle_track(VehicleTrack &v, const VehicleTrackConfig &cfg, PxPhysics &physics, PxScene &scene, const PxVec3 &gravity, PxVehiclePhysXSimulationContext &out_context) {
+	// The space's gravity: the rest loads below come from its strength (a small floor keeps them nonzero).
+	const PxReal g = PxMax(gravity.magnitude(), 0.01f);
 	const uint32_t wheel_count = cfg.wheels.size();
 	if (wheel_count < 2 || wheel_count > VehicleTrack::MAX_WHEELS) {
 		ERR_PRINT(vformat("PhysX tank: wheel count must be between 2 and %d (got %d).", VehicleTrack::MAX_WHEELS, wheel_count));
@@ -678,7 +680,7 @@ inline bool configure_vehicle_track(VehicleTrack &v, const VehicleTrackConfig &c
 		// configure_vehicle2w()'s own doc comment for why w.position has to
 		// mean "rest position", not "attachment".
 		const Vector3 travel_dir_local = w.basis.xform(Vector3(0.0f, -1.0f, 0.0f)).normalized();
-		const PxReal restLoadEstimate = v.suspensionForceParams[i].sprungMass * 9.81f;
+		const PxReal restLoadEstimate = v.suspensionForceParams[i].sprungMass * g;
 		const PxReal jounceAtRest = (w.suspension_stiffness > 0.0) ? PxClamp(restLoadEstimate / (PxReal)w.suspension_stiffness, 0.0f, (PxReal)w.suspension_travel) : 0.0f;
 		const Vector3 attachment_local = (w.position - cfg.chassis_com_local) - travel_dir_local * (real_t)((PxReal)w.suspension_travel - jounceAtRest);
 		v.suspensionParams[i].suspensionAttachment = PxTransform(to_px(attachment_local), to_px(w.basis.get_rotation_quaternion()));
@@ -692,7 +694,7 @@ inline bool configure_vehicle_track(VehicleTrack &v, const VehicleTrackConfig &c
 		v.tireForceParams[i].latStiffY = (PxReal)w.tire_lateral_stiffness;
 		v.tireForceParams[i].longStiff = (PxReal)w.tire_longitudinal_stiffness;
 		v.tireForceParams[i].camberStiff = (PxReal)w.tire_camber_stiffness;
-		v.tireForceParams[i].restLoad = v.suspensionForceParams[i].sprungMass * 9.81f;
+		v.tireForceParams[i].restLoad = v.suspensionForceParams[i].sprungMass * g;
 		v.tireForceParams[i].frictionVsSlip[0][0] = 0.0f;
 		v.tireForceParams[i].frictionVsSlip[0][1] = (PxReal)w.tire_friction * (PxReal)w.tire_rest_grip;
 		v.tireForceParams[i].frictionVsSlip[1][0] = 0.1f;
@@ -787,7 +789,7 @@ inline bool configure_vehicle_track(VehicleTrack &v, const VehicleTrackConfig &c
 	out_context.setToDefault();
 	out_context.frame = v.frame;
 	out_context.scale = v.scale;
-	out_context.gravity = v.frame.getVrtAxis() * -9.81f;
+	out_context.gravity = gravity; // (the nodes refresh it every step)
 	out_context.physxScene = &scene;
 	out_context.physxUnitCylinderSweepMesh = nullptr;
 

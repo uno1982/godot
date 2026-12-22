@@ -550,7 +550,9 @@ struct Vehicle2WConfig {
 // component sequence, and out_context. Does NOT add the actor to the scene or
 // set its start pose. Returns false (with an ERR_PRINT) on any real
 // validation failure.
-inline bool configure_vehicle2w(Vehicle2W &v, const Vehicle2WConfig &cfg, PxPhysics &physics, PxScene &scene, PxVehiclePhysXSimulationContext &out_context) {
+inline bool configure_vehicle2w(Vehicle2W &v, const Vehicle2WConfig &cfg, PxPhysics &physics, PxScene &scene, const PxVec3 &gravity, PxVehiclePhysXSimulationContext &out_context) {
+	// The space's gravity: the rest loads below come from its strength (a small floor keeps them nonzero).
+	const PxReal g = PxMax(gravity.magnitude(), 0.01f);
 	v.setToDefault();
 
 	// Godot's vehicle convention: forward = +Z (VehicleBody3D: "the local forward
@@ -625,7 +627,7 @@ inline bool configure_vehicle2w(Vehicle2W &v, const Vehicle2WConfig &cfg, PxPhys
 		// the same backing-out math has to project along that direction
 		// instead of assuming +Y is "up" relative to the suspension.
 		const Vector3 travel_dir_local = w.basis.xform(Vector3(0.0f, -1.0f, 0.0f)).normalized();
-		const PxReal restLoadEstimate = v.suspensionForceParams[i].sprungMass * 9.81f;
+		const PxReal restLoadEstimate = v.suspensionForceParams[i].sprungMass * g;
 		const PxReal jounceAtRest = (w.suspension_stiffness > 0.0) ? PxClamp(restLoadEstimate / (PxReal)w.suspension_stiffness, 0.0f, (PxReal)w.suspension_travel) : 0.0f;
 		const Vector3 attachment_local = (w.position - cfg.chassis_com_local) - travel_dir_local * (real_t)((PxReal)w.suspension_travel - jounceAtRest);
 		v.suspensionParams[i].suspensionAttachment = PxTransform(to_px(attachment_local), to_px(w.basis.get_rotation_quaternion()));
@@ -639,7 +641,7 @@ inline bool configure_vehicle2w(Vehicle2W &v, const Vehicle2WConfig &cfg, PxPhys
 		v.tireForceParams[i].latStiffY = (PxReal)w.tire_lateral_stiffness;
 		v.tireForceParams[i].longStiff = (PxReal)w.tire_longitudinal_stiffness;
 		v.tireForceParams[i].camberStiff = (PxReal)w.tire_camber_stiffness;
-		v.tireForceParams[i].restLoad = v.suspensionForceParams[i].sprungMass * 9.81f;
+		v.tireForceParams[i].restLoad = v.suspensionForceParams[i].sprungMass * g;
 		v.tireForceParams[i].frictionVsSlip[0][0] = 0.0f;
 		v.tireForceParams[i].frictionVsSlip[0][1] = (PxReal)w.tire_friction * (PxReal)w.tire_rest_grip;
 		v.tireForceParams[i].frictionVsSlip[1][0] = 0.1f;
@@ -734,7 +736,7 @@ inline bool configure_vehicle2w(Vehicle2W &v, const Vehicle2WConfig &cfg, PxPhys
 	out_context.setToDefault();
 	out_context.frame = v.frame;
 	out_context.scale = v.scale;
-	out_context.gravity = v.frame.getVrtAxis() * -9.81f;
+	out_context.gravity = gravity; // (the nodes refresh it every step)
 	out_context.physxScene = &scene;
 	out_context.physxUnitCylinderSweepMesh = nullptr;
 

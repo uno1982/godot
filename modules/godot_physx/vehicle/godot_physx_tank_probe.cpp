@@ -95,7 +95,7 @@ bool GodotPhysXTankProbe::initialize(RID p_space, const Vector3 &p_position, con
 
 	_on_physics_thread([&]() {
 		PxVehiclePhysXSimulationContext &out_context = impl->simulationContext;
-		if (!configure_vehicle_track(impl->vehicle, cfg, *physics, *scene, out_context)) {
+		if (!configure_vehicle_track(impl->vehicle, cfg, *physics, *scene, to_px(space->get_gravity()), out_context)) {
 			return;
 		}
 

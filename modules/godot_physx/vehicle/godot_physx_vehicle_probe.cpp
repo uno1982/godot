@@ -107,7 +107,7 @@ bool GodotPhysXVehicleProbe::initialize(RID p_space, const Vector3 &p_position, 
 
 	_on_physics_thread([&]() {
 		PxU32 wheel_order[4];
-		if (!configure_vehicle4w(impl->vehicle, cfg, *physics, *scene, impl->simulationContext, wheel_order)) {
+		if (!configure_vehicle4w(impl->vehicle, cfg, *physics, *scene, to_px(space->get_gravity()), impl->simulationContext, wheel_order)) {
 			return;
 		}
 

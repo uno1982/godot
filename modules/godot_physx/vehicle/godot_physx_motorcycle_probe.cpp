@@ -94,7 +94,7 @@ bool GodotPhysXMotorcycleProbe::initialize(RID p_space, const Vector3 &p_positio
 
 	_on_physics_thread([&]() {
 		PxVehiclePhysXSimulationContext &out_context = impl->simulationContext;
-		if (!configure_vehicle2w(impl->vehicle, cfg, *physics, *scene, out_context)) {
+		if (!configure_vehicle2w(impl->vehicle, cfg, *physics, *scene, to_px(space->get_gravity()), out_context)) {
 			return;
 		}
 

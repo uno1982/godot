@@ -1464,6 +1464,12 @@ sits at the right height in the editor. Wheels carry the suspension
 (`suspension_stiffness` / `_damping` / `_travel`) and tire
 (`tire_rest_grip`, `tire_slide_grip`, stiffnesses) parameters.
 
+All three extend `PhysXVehicleBase3D`, which holds what they share: mass, center
+of mass, sleeping, collision layers, the chassis material, `tire_grip`, the
+`RigidBody3D`-style forces, impulses, velocities and `teleport()`, the readouts,
+collision exceptions and `get_rid()`. It can't be added to a scene itself; in a
+script, `body is PhysXVehicleBase3D` matches any PhysX vehicle.
+
 - **`PhysXVehicle3D`** — 4 wheels, exactly 2 with `use_as_steering` (the front
   axle). Drive with `throttle` / `brake` (0..1), `steer` (−1..1) and `reverse`.
   Front/rear anti-roll bars, `ackermann_strength`, custom `center_of_mass`.
@@ -2042,7 +2048,7 @@ For deterministic lockstep multiplayer, use the Jolt backend.
 | `sky/` | `PhysXSkyAtmosphere3D`: the atmosphere's lookup tables, the sky shader, clouds and aerial perspective |
 | `groom/` | `PhysXGroom3D` hair: drawing, simulation, self-shadowing, and the Alembic importer (gated on `alembic_sdk=`, see Building above) |
 | `particles/` | the MPM fluid/granular compute solvers and their GLSL shaders |
-| `vehicle/` | `PhysXVehicle3D`, `PhysXMotorcycle3D`, `PhysXTank3D`, `PhysXVehicleWheel3D` and the `PxVehicle2` glue |
+| `vehicle/` | `PhysXVehicleBase3D`, `PhysXVehicle3D`, `PhysXMotorcycle3D`, `PhysXTank3D`, `PhysXVehicleWheel3D` and the `PxVehicle2` glue |
 | `water/` | `PhysXWaterSurface3D` and its ripple / FFT ocean / caustics compute and draw passes; `PhysXFlowingWater3D` (the shallow water solver, its ripples and caustics) and `PhysXWaterSource3D`; `PhysXBuoyancy3D`, `PhysXBoat3D`, `PhysXWaterWake3D` (and its wake compute pass) and `PhysXWaterSpray3D` |
 | `flow/` | `PhysXFlow3D`, `PhysXFlowEmitter3D`, `PhysXFlowPointEmitter3D`, `PhysXFlowRenderEffect`, and Flow's context on Godot's `RenderingDevice` — optional, gated on `flow_sdk=` (see Building above) |
 | `blast/` | `PhysXDestructible3D`, `PhysXBlastAsset`, and the NvBlast fracture-authoring bridge — optional, gated on `blast_sdk=` (see Building above) |

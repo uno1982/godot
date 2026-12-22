@@ -30,13 +30,11 @@
 
 #pragma once
 
-#include "godot_physx_vehicle_control.h"
+#include "physx_vehicle_base_3d.h"
 #include "physx_vehicle_engine_settings.h"
 
 #include "core/math/vector3.h"
 #include "core/templates/local_vector.h"
-#include "scene/3d/node_3d.h"
-#include "scene/resources/physics_material.h"
 
 class PhysXVehicleWheel3D;
 
@@ -75,36 +73,26 @@ class PhysXVehicleWheel3D;
 //
 // Owns its own PxRigidDynamic directly (via configure_vehicle2w), not a
 // GodotPhysXBody3D -- same reasoning as PhysXVehicle3D's own doc comment.
-class PhysXMotorcycle3D : public Node3D {
-	GDCLASS(PhysXMotorcycle3D, Node3D);
+class PhysXMotorcycle3D : public PhysXVehicleBase3D {
+	GDCLASS(PhysXMotorcycle3D, PhysXVehicleBase3D);
 
 	friend class PhysXVehicleWheel3D;
 	LocalVector<PhysXVehicleWheel3D *> wheels;
-
-public:
-	enum CenterOfMassMode {
-		CENTER_OF_MASS_MODE_AUTO,
-		CENTER_OF_MASS_MODE_CUSTOM,
-	};
 
 protected:
 	static void _bind_methods();
 	void _notification(int p_what);
 	void _validate_property(PropertyInfo &p_property) const;
 
-public:
-	void set_mass(real_t p_mass);
-	real_t get_mass() const { return mass; }
-	void set_moment_of_inertia(const Vector3 &p_moi);
-	Vector3 get_moment_of_inertia() const { return moment_of_inertia; }
-	void set_center_of_mass_mode(CenterOfMassMode p_mode);
-	CenterOfMassMode get_center_of_mass_mode() const { return center_of_mass_mode; }
-	void set_center_of_mass(const Vector3 &p_center_of_mass);
-	const Vector3 &get_center_of_mass() const { return center_of_mass; }
-	void set_can_sleep(bool p_can_sleep);
-	bool is_able_to_sleep() const { return can_sleep; }
-	bool is_sleeping() const;
+	physx::PxRigidDynamic *_chassis_actor() const override;
+	void _rebuild_if_live() override;
+	uint32_t _tire_count() const override { return 2; }
+	physx::PxReal *_tire_friction(uint32_t p_tire) override;
+	void _reset_wheel_motion() override;
+	void _set_wheel_query_self(GodotPhysXBody3D *p_body) override;
+	void _set_simulation_gravity(const physx::PxVec3 &p_gravity) override;
 
+public:
 	void set_max_engine_torque(real_t p_v);
 	real_t get_max_engine_torque() const { return max_engine_torque; }
 	// The engine drive, as PhysXVehicle3D's (no differential: one driven wheel), with a sport bike's defaults.
@@ -127,32 +115,18 @@ public:
 	void set_reverse(bool p_v) { reverse = p_v; }
 	bool is_reverse() const { return reverse; }
 
-	void set_collision_layer(uint32_t p_layer);
-	uint32_t get_collision_layer() const { return collision_layer; }
-	void set_collision_mask(uint32_t p_mask);
-	uint32_t get_collision_mask() const { return collision_mask; }
-
-	// The chassis box's contact material (friction / rough / bounce / absorbent); null = friction 0.5, bounce 0.1.
-	// Edited live in place, no rebuild. The wheels' grip is the tire model's, not this.
-	void set_physics_material_override(const Ref<PhysicsMaterial> &p_material);
-	Ref<PhysicsMaterial> get_physics_material_override() const { return physics_material_override; }
-
-	Vector3 get_linear_velocity() const;
-	real_t get_forward_speed() const;
+	real_t get_forward_speed() const override;
 
 	// Lean-control API -- see this class's own doc comment. A script-side
 	// controller (e.g. a lean_controller.gd attached to this node) reads the
-	// orientation getters and calls apply_torque_impulse()/
-	// set_angular_velocity() every physics tick to keep the bike upright.
+	// orientation getters (get_up/get_forward from PhysXVehicleBase3D) and calls
+	// apply_torque_impulse()/set_angular_velocity() every physics tick to keep
+	// the bike upright.
 	void apply_force_at_local_position(const Vector3 &p_force, const Vector3 &p_local_position);
-	PHYSX_VEHICLE_CONTROL_DECLARE()
-	Vector3 get_up() const;
-	Vector3 get_forward() const;
 	real_t get_roll_angle() const;
 
-	real_t get_wheel_jounce(int p_wheel) const;
-	real_t get_wheel_separation(int p_wheel) const;
-	Vector3 get_actor_position() const;
+	real_t get_wheel_jounce(int p_wheel) const override;
+	real_t get_wheel_separation(int p_wheel) const override;
 	// Ground-truth diagnostic: the raw PxVehicle2 tire lateral force PhysX
 	// itself computed for a wheel this tick (world-space, dotted with the
 	// body's current right vector) -- lets a script check whether the SDK's
@@ -171,11 +145,6 @@ public:
 	~PhysXMotorcycle3D();
 
 private:
-	real_t mass = 220.0f;
-	Vector3 moment_of_inertia = Vector3(40.0f, 55.0f, 20.0f);
-	CenterOfMassMode center_of_mass_mode = CENTER_OF_MASS_MODE_AUTO;
-	Vector3 center_of_mass;
-	bool can_sleep = true;
 	real_t max_engine_torque = 250.0f;
 	real_t max_brake_torque = 1200.0f;
 	real_t max_steer_angle = 0.5f;
@@ -185,9 +154,6 @@ private:
 	real_t handbrake = 0.0f;
 	real_t steer = 0.0f;
 	bool reverse = false;
-	uint32_t collision_layer = 1;
-	uint32_t collision_mask = 1;
-	Ref<PhysicsMaterial> physics_material_override;
 
 	// Opaque pointer to the real Vehicle2W composition (kept out of this
 	// header so nothing outside physx_motorcycle_3d.cpp needs
@@ -195,12 +161,8 @@ private:
 	struct Impl;
 	Impl *impl = nullptr;
 
-	void _rebuild_if_live();
-	void _chassis_material(real_t &r_friction, real_t &r_bounce) const;
-	void _chassis_material_changed();
 	bool _build();
 	void _destroy();
 };
 
-VARIANT_ENUM_CAST(PhysXMotorcycle3D::CenterOfMassMode);
 VARIANT_ENUM_CAST(PhysXMotorcycle3D::Drivetrain);

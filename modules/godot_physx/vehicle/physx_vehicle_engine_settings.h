@@ -31,7 +31,7 @@
 #pragma once
 
 // The engine drive's node side, shared by PhysXVehicle3D and PhysXMotorcycle3D
-// the way godot_physx_vehicle_control.h shares the body controls: the
+// the way PhysXVehicleBase3D shares the body controls: the
 // drivetrain choice, the engine and gearbox settings, the gearbox controls and
 // their read-outs. A node using it puts PHYSX_VEHICLE_ENGINE_DECLARE() in its
 // class and VARIANT_ENUM_CAST(m_class::Drivetrain) after it, and

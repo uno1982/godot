@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<class name="PhysXTank3D" inherits="Node3D" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+<class name="PhysXTank3D" inherits="PhysXVehicleBase3D" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
 	<brief_description>
 		A PhysX-specific tracked (tank-style) vehicle, powered by PxVehicle2 -- the same real per-wheel suspension/tire/drivetrain composition [PhysXVehicle3D] and [PhysXMotorcycle3D] offer, driven entirely by skid-steer instead of a throttle+steer pair.
 	</brief_description>
@@ -11,206 +11,23 @@
 	</description>
 	<tutorials>
 	</tutorials>
-	<methods>
-		<method name="add_collision_exception_with">
-			<return type="void" />
-			<param index="0" name="body" type="Node" />
-			<description>
-				Stops the tank and [param body] (a [PhysicsBody3D] or another PhysX vehicle) colliding: they pass through each other, its wheels included, as with [method PhysicsBody3D.add_collision_exception_with]. Either side having the exception is enough, so a [RigidBody3D] or [CharacterBody3D] needs nothing of its own.
-			</description>
-		</method>
-		<method name="apply_central_force">
-			<return type="void" />
-			<param index="0" name="force" type="Vector3" />
-			<description>
-				Applies a world-space force at the chassis's center of mass for this physics step (call it every step to keep pushing), as [method RigidBody3D.apply_central_force]. For autopilot steering and docking assists, wind, gravity wells.
-			</description>
-		</method>
-		<method name="apply_central_impulse">
-			<return type="void" />
-			<param index="0" name="impulse" type="Vector3" />
-			<description>
-				Applies a one-off world-space impulse at the center of mass, as [method RigidBody3D.apply_central_impulse]: the velocity changes by [param impulse] / [member mass] at once.
-			</description>
-		</method>
-		<method name="apply_force">
-			<return type="void" />
-			<param index="0" name="force" type="Vector3" />
-			<param index="1" name="position" type="Vector3" default="Vector3(0, 0, 0)" />
-			<description>
-				Applies a world-space force at [param position] for this physics step, as [method RigidBody3D.apply_force]: [param position] is an offset from the tank's origin, in world axes. Off the center of mass it also turns the tank.
-			</description>
-		</method>
-		<method name="apply_impulse">
-			<return type="void" />
-			<param index="0" name="impulse" type="Vector3" />
-			<param index="1" name="position" type="Vector3" default="Vector3(0, 0, 0)" />
-			<description>
-				Applies a one-off world-space impulse at [param position] (an offset from the tank's origin, in world axes), as [method RigidBody3D.apply_impulse].
-			</description>
-		</method>
-		<method name="apply_torque">
-			<return type="void" />
-			<param index="0" name="torque" type="Vector3" />
-			<description>
-				Applies a world-space torque for this physics step, as [method RigidBody3D.apply_torque].
-			</description>
-		</method>
-		<method name="apply_torque_impulse">
-			<return type="void" />
-			<param index="0" name="impulse" type="Vector3" />
-			<description>
-				Applies a one-off world-space angular impulse, as [method RigidBody3D.apply_torque_impulse].
-			</description>
-		</method>
-		<method name="get_actor_position" qualifiers="const">
-			<return type="Vector3" />
-			<description>
-				The real PhysX actor's own world-space origin -- for comparing against this node's own [member Node3D.global_position] (which tracks the same point) when diagnosing a suspension/placement issue.
-			</description>
-		</method>
-		<method name="get_angular_velocity" qualifiers="const">
-			<return type="Vector3" />
-			<description>
-				The chassis's world-space angular velocity, in radians per second.
-			</description>
-		</method>
-		<method name="get_collision_exceptions" qualifiers="const">
-			<return type="Node[]" />
-			<description>
-				The bodies and vehicles this tank has collision exceptions with.
-			</description>
-		</method>
-		<method name="get_forward" qualifiers="const">
-			<return type="Vector3" />
-			<description>
-				Current world-space forward direction of the hull: its local +Z axis, the same forward as [VehicleBody3D] ([constant Vector3.MODEL_FRONT]).
-			</description>
-		</method>
-		<method name="get_forward_speed" qualifiers="const">
-			<return type="float" />
-			<description>
-				Current speed along the hull's own forward axis, in m/s. Positive while driving forward, negative while driving backward.
-			</description>
-		</method>
-		<method name="get_linear_velocity" qualifiers="const">
-			<return type="Vector3" />
-			<description>
-				The chassis's world-space linear velocity. It reads the chassis itself, so a velocity just set with [method set_linear_velocity] or changed by an impulse reads back at once.
-			</description>
-		</method>
-		<method name="get_rid" qualifiers="const">
-			<return type="RID" />
-			<description>
-				The tank's identity in the physics server: a raycast or shape query that hits it, or a [CharacterBody3D] that bumps into it, reports this RID as the collider's (and the tank node as the collider). Put it in a query's [code]exclude[/code] list to see past the tank, or pass it to [method PhysicsServer3D.body_add_collision_exception] to make a body ignore it. It stands for the tank only: setting its state through [PhysicsServer3D] doesn't move the tank.
-			</description>
-		</method>
-		<method name="get_up" qualifiers="const">
-			<return type="Vector3" />
-			<description>
-				Current world-space up direction of the hull.
-			</description>
-		</method>
-		<method name="get_wheel_jounce" qualifiers="const">
-			<return type="float" />
-			<param index="0" name="wheel" type="int" />
-			<description>
-				How compressed wheel [param wheel]'s suspension is right now, from [code]0[/code] (fully extended / max droop) to that wheel's own [member PhysXVehicleWheel3D.suspension_travel] (fully compressed / bottomed out). [param wheel] is the child index among this node's [PhysXVehicleWheel3D] children, in the order they were added.
-			</description>
-		</method>
-		<method name="get_wheel_separation" qualifiers="const">
-			<return type="float" />
-			<param index="0" name="wheel" type="int" />
-			<description>
-				[code]0[/code] when wheel [param wheel] can reach the ground within its suspension travel. A negative value means the wheel is penetrating the ground even at full compression -- [member PhysXVehicleWheel3D.suspension_travel] is too short for the current ride height. [param wheel] uses the same child-index convention as [method get_wheel_jounce].
-			</description>
-		</method>
-		<method name="is_sleeping" qualifiers="const">
-			<return type="bool" />
-			<description>
-				Returns whether the underlying PhysX vehicle actor is currently sleeping.
-			</description>
-		</method>
-		<method name="remove_collision_exception_with">
-			<return type="void" />
-			<param index="0" name="body" type="Node" />
-			<description>
-				Removes an exception added with [method add_collision_exception_with].
-			</description>
-		</method>
-		<method name="set_angular_velocity">
-			<return type="void" />
-			<param index="0" name="velocity" type="Vector3" />
-			<description>
-				Sets the chassis's world-space angular velocity (radians per second) directly.
-			</description>
-		</method>
-		<method name="set_linear_velocity">
-			<return type="void" />
-			<param index="0" name="velocity" type="Vector3" />
-			<description>
-				Sets the chassis's world-space linear velocity directly. [method get_linear_velocity] reads it back at once.
-			</description>
-		</method>
-		<method name="teleport">
-			<return type="void" />
-			<param index="0" name="transform" type="Transform3D" />
-			<param index="1" name="keep_velocity" type="bool" default="false" />
-			<description>
-				Moves the tank to [param transform] at once, without rebuilding it (the same chassis, wheels and settings carry on). Unless [param keep_velocity] is [code]true[/code], it arrives at rest, its wheels no longer spinning. Moving the node itself doesn't move a tank that is simulating: its transform follows the chassis.
-			</description>
-		</method>
-	</methods>
 	<members>
 		<member name="brake" type="float" setter="set_brake" getter="get_brake" default="0.0">
 			Brake pedal input, [code]0[/code] to [code]1[/code]. Scales up to [member max_brake_torque] of braking torque at each wheel, on both tracks at once. Set every physics tick from script; does not persist on its own the way a real pedal would.
 		</member>
-		<member name="can_sleep" type="bool" setter="set_can_sleep" getter="is_able_to_sleep" default="true">
-			Whether the vehicle is allowed to sleep after remaining below the PhysX space's configured sleep thresholds. The global [code]physics/physx_3d/simulation/allow_sleep[/code] project setting can disable sleeping for all PhysX bodies.
-		</member>
-		<member name="center_of_mass" type="Vector3" setter="set_center_of_mass" getter="get_center_of_mass" default="Vector3(0, 0, 0)">
-			The vehicle center of mass in the vehicle's local coordinates when [member center_of_mass_mode] is [code]Custom[/code]. In [code]Auto[/code] mode, the center of mass follows the hull [CollisionShape3D] child position.
-		</member>
-		<member name="center_of_mass_mode" type="int" setter="set_center_of_mass_mode" getter="get_center_of_mass_mode" enum="PhysXTank3D.CenterOfMassMode" default="0">
-			Whether to derive the center of mass from the hull [CollisionShape3D] position ([code]Auto[/code]) or use [member center_of_mass] directly ([code]Custom[/code]).
-		</member>
-		<member name="collision_layer" type="int" setter="set_collision_layer" getter="get_collision_layer" default="1">
-			Same meaning as [member CollisionObject3D.collision_layer]. Applies to the hull only -- the wheels do not have their own collision shapes (their ground contact is handled entirely by the suspension, not by a physical wheel shape touching the road).
-		</member>
-		<member name="collision_mask" type="int" setter="set_collision_mask" getter="get_collision_mask" default="1">
-			Same meaning as [member CollisionObject3D.collision_mask]. Applies to the hull (see [member collision_layer]) and to the wheels' ground raycasts: like a [RayCast3D], a wheel only rests on a shape whose collision layer is in this mask, and never on an [Area3D].
-		</member>
 		<member name="left_ratio" type="float" setter="set_left_ratio" getter="get_left_ratio" default="0.0">
 			Drive input for the left track, [code]-1[/code] to [code]1[/code]. Scales up to [member max_engine_torque] of drive torque, split evenly across the left track's own wheels; sign is direction, not a separate reverse gear. Set every physics tick from script.
 		</member>
-		<member name="mass" type="float" setter="set_mass" getter="get_mass" default="4000.0">
-			Total mass of the tank, in kg.
-		</member>
+		<member name="mass" type="float" setter="set_mass" getter="get_mass" overrides="PhysXVehicleBase3D" default="4000.0" />
 		<member name="max_brake_torque" type="float" setter="set_max_brake_torque" getter="get_max_brake_torque" default="8000.0">
 			The braking torque applied to each wheel when [member brake] is [code]1[/code]. Higher values stop the wheel's own rotation faster, but do not by themselves determine whether the tire skids once locked -- see [member PhysXVehicleWheel3D.tire_friction] for that.
 		</member>
 		<member name="max_engine_torque" type="float" setter="set_max_engine_torque" getter="get_max_engine_torque" default="4000.0">
 			The total drive torque a fully-throttled track produces, split evenly across that track's own wheels -- see [member left_ratio]/[member right_ratio].
 		</member>
-		<member name="moment_of_inertia" type="Vector3" setter="set_moment_of_inertia" getter="get_moment_of_inertia" default="Vector3(8000, 9000, 9000)">
-			The vehicle's own rotational inertia around its X/Y/Z axes. Higher values resist rotation (pitch/yaw/roll) more.
-		</member>
-		<member name="physics_material_override" type="PhysicsMaterial" setter="set_physics_material_override" getter="get_physics_material_override">
-			The contact material of the hull box: what the vehicle feels like when its body, not its wheels, touches something -- on its roof or side after a flip, grinding along a wall, bottoming out. [member PhysicsMaterial.friction], [member PhysicsMaterial.rough], [member PhysicsMaterial.bounce] and [member PhysicsMaterial.absorbent] combine with the other side the same way as for any [RigidBody3D] on this module. If [code]null[/code], the hull uses friction [code]0.5[/code] and bounce [code]0.1[/code]; lower the friction for a body that skids further after a flip. Changes (including edits to the assigned material) apply immediately, without rebuilding the vehicle. Tire grip is not affected; it comes from the wheels' tire settings.
-		</member>
+		<member name="moment_of_inertia" type="Vector3" setter="set_moment_of_inertia" getter="get_moment_of_inertia" overrides="PhysXVehicleBase3D" default="Vector3(8000, 9000, 9000)" />
 		<member name="right_ratio" type="float" setter="set_right_ratio" getter="get_right_ratio" default="0.0">
 			Drive input for the right track, [code]-1[/code] to [code]1[/code]. Same convention as [member left_ratio], applied to the right track's own wheels. Setting [member left_ratio] and [member right_ratio] to opposite signs pivots the vehicle in place.
 		</member>
-		<member name="tire_grip" type="float" setter="set_tire_grip" getter="get_tire_grip" default="1.0">
-			A live multiplier on every tire's grip: below [code]1[/code] for ice, mud or wet roads, above for sticky tires. It takes effect at once, without rebuilding the vehicle (the wheels' own [code]tire_*[/code] properties rebuild it), so it can follow the ground the vehicle is on every frame.
-		</member>
 	</members>
-	<constants>
-		<constant name="CENTER_OF_MASS_MODE_AUTO" value="0" enum="CenterOfMassMode">
-			The center of mass is the position of the hull [CollisionShape3D] child.
-		</constant>
-		<constant name="CENTER_OF_MASS_MODE_CUSTOM" value="1" enum="CenterOfMassMode">
-			The center of mass is [member center_of_mass].
-		</constant>
-	</constants>
 </class>

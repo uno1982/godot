@@ -248,6 +248,8 @@ public:
 	void update_area_role(GodotPhysXArea3D *p_area);
 	bool is_override_area(GodotPhysXArea3D *p_area) const { return override_areas.has(p_area); }
 	void unregister_area(GodotPhysXArea3D *p_area);
+	// Takes everything out of this space (before it is freed): what was in it is left in no space.
+	void detach_all();
 
 	void register_fluid(GodotPhysXParticleFluid3D *p_fluid) { fluids.insert(p_fluid); }
 	void unregister_fluid(GodotPhysXParticleFluid3D *p_fluid) { fluids.erase(p_fluid); }

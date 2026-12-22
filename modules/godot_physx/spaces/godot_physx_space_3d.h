@@ -110,6 +110,10 @@ class GodotPhysXSpace3D {
 	real_t default_linear_damp = 0.0;
 	real_t default_angular_damp = 0.0;
 	HashSet<GodotPhysXBody3D *> area_damped_bodies;
+	// Each body inside an area with a gravity / damping / wind override, and those areas by priority. Rebuilt only
+	// when an overlap or an area changes, so a step just walks it (and skips the sleeping bodies).
+	HashMap<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>> area_force_bodies;
+	bool area_forces_dirty = true;
 
 public:
 	// What the last step cost, by stage, for PhysX.space_get_step_stats(). Timed with a handful of clock reads per step;
@@ -189,6 +193,8 @@ public:
 		gravity_scaled_bodies.erase(p_body);
 		motor_driven_bodies.erase(p_body);
 		area_damped_bodies.erase(p_body);
+		area_force_bodies.erase(p_body);
+		area_forces_dirty = true;
 	}
 
 	real_t get_default_linear_damp() const { return default_linear_damp; }
@@ -247,6 +253,8 @@ public:
 	// After an area's callbacks or overrides changed.
 	void update_area_role(GodotPhysXArea3D *p_area);
 	bool is_override_area(GodotPhysXArea3D *p_area) const { return override_areas.has(p_area); }
+	// An area's overlaps, priority or override modes changed: which areas act on which bodies is worked out again.
+	void area_forces_changed() { area_forces_dirty = true; }
 	void unregister_area(GodotPhysXArea3D *p_area);
 	// Takes everything out of this space (before it is freed): what was in it is left in no space.
 	void detach_all();
@@ -283,6 +291,7 @@ private:
 
 	// Apply each area's gravity/damp/wind overrides to the bodies it contains.
 	void _apply_area_overrides();
+	void _rebuild_area_force_bodies();
 	// Push dynamic bodies standing on separation rays out of what the rays touch.
 	void _apply_separation_rays(real_t p_step);
 	// Manual area-vs-area overlap poll (PhysX reports no trigger-trigger event

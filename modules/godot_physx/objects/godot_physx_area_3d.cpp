@@ -438,12 +438,17 @@ void GodotPhysXArea3D::report_body_overlap(GodotPhysXBody3D *p_body, int p_body_
 	// Track the set of overlapping bodies (refcounted by shape pair) so the space
 	// can apply gravity/damp/wind overrides even when no monitor callback is set.
 	if (p_entered) {
-		overlapping_bodies[p_body]++;
+		if (++overlapping_bodies[p_body] == 1 && space) {
+			space->area_forces_changed();
+		}
 	} else {
 		HashMap<GodotPhysXBody3D *, uint32_t>::Iterator it = overlapping_bodies.find(p_body);
 		if (it) {
 			if (it->value <= 1) {
 				overlapping_bodies.remove(it);
+				if (space) {
+					space->area_forces_changed();
+				}
 			} else {
 				it->value--;
 			}
@@ -654,6 +659,22 @@ void GodotPhysXArea3D::set_param(PS3DE::AreaParameter p_param, const Variant &p_
 	}
 	if (has_force_override() != (space && space->is_override_area(this))) {
 		_refresh_role();
+	}
+	if (space) {
+		space->area_forces_changed(); // (the priority or a mode may have changed)
+	}
+	// A new gravity or wind wakes the bodies inside (as on Jolt): resting ones get no area force while asleep.
+	switch (p_param) {
+		case PS3DE::AREA_PARAM_LINEAR_DAMP_OVERRIDE_MODE:
+		case PS3DE::AREA_PARAM_LINEAR_DAMP:
+		case PS3DE::AREA_PARAM_ANGULAR_DAMP_OVERRIDE_MODE:
+		case PS3DE::AREA_PARAM_ANGULAR_DAMP:
+			break;
+		default:
+			for (const KeyValue<GodotPhysXBody3D *, uint32_t> &E : overlapping_bodies) {
+				E.key->set_sleep_state(false);
+			}
+			break;
 	}
 }
 

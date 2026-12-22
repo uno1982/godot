@@ -51,6 +51,8 @@
 
 #include <PxPhysicsAPI.h>
 
+#include <utility>
+
 using namespace physx;
 
 namespace {
@@ -565,6 +567,7 @@ void GodotPhysXSpace3D::body_removed_from_areas(GodotPhysXBody3D *p_body) {
 	for (GodotPhysXArea3D *area : areas) {
 		area->body_removed(p_body);
 	}
+	area_forces_dirty = true;
 }
 
 void GodotPhysXSpace3D::update_area_role(GodotPhysXArea3D *p_area) {
@@ -581,6 +584,7 @@ void GodotPhysXSpace3D::update_area_role(GodotPhysXArea3D *p_area) {
 	} else {
 		override_areas.erase(p_area);
 	}
+	area_forces_dirty = true;
 }
 
 void GodotPhysXSpace3D::register_area(GodotPhysXArea3D *p_area) {
@@ -598,6 +602,7 @@ void GodotPhysXSpace3D::unregister_area(GodotPhysXArea3D *p_area) {
 	areas.erase(p_area);
 	monitoring_areas.erase(p_area);
 	override_areas.erase(p_area);
+	area_forces_dirty = true;
 	area_by_rid.erase(p_area->get_self());
 	if (p_area->poll_tree_id.is_valid()) {
 		area_poll_tree.remove(p_area->poll_tree_id);
@@ -717,30 +722,67 @@ void GodotPhysXSpace3D::set_default_damping(real_t p_linear, real_t p_angular) {
 	}
 }
 
-void GodotPhysXSpace3D::_apply_area_overrides() {
-	// Gather, per body, the areas that impose a gravity/damp/wind override.
-	HashMap<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>> affected;
+void GodotPhysXSpace3D::_rebuild_area_force_bodies() {
+	area_forces_dirty = false;
+	HashMap<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>> before = std::move(area_force_bodies);
+	area_force_bodies.clear();
 	for (GodotPhysXArea3D *area : override_areas) {
 		if (!area->has_force_override()) {
 			continue;
 		}
 		for (const KeyValue<GodotPhysXBody3D *, uint32_t> &E : area->get_overlapping_bodies()) {
-			GodotPhysXBody3D *body = E.key;
-			if (body->get_mode() != PhysicsServer3D::BODY_MODE_RIGID && body->get_mode() != PhysicsServer3D::BODY_MODE_RIGID_LINEAR) {
-				continue;
-			}
-			if (body->is_omitting_force_integration()) {
-				continue; // the node's own callback is the only force source
-			}
-			affected[body].push_back(area);
+			area_force_bodies[E.key].push_back(area);
 		}
 	}
+	for (KeyValue<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>> &E : area_force_bodies) {
+		E.value.sort_custom<AreaPriorityCompare>();
+	}
+	// A body whose areas changed wakes (as on Jolt): one asleep when an area came or went must feel the new gravity.
+	for (const KeyValue<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>> &E : area_force_bodies) {
+		HashMap<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>>::ConstIterator it = before.find(E.key);
+		bool same = it && it->value.size() == E.value.size();
+		for (uint32_t i = 0; same && i < E.value.size(); i++) {
+			same = it->value[i] == E.value[i];
+		}
+		if (!same) {
+			E.key->set_sleep_state(false);
+		}
+	}
+	for (const KeyValue<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>> &E : before) {
+		if (!area_force_bodies.has(E.key)) {
+			E.key->set_sleep_state(false);
+		}
+	}
+	// Bodies that left every overriding area go back to the defaults.
+	for (GodotPhysXBody3D *body : area_damped_bodies) {
+		if (!area_force_bodies.has(body)) {
+			body->set_area_damping(default_linear_damp, default_angular_damp);
+		}
+	}
+	area_damped_bodies.clear();
+	for (const KeyValue<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>> &E : area_force_bodies) {
+		area_damped_bodies.insert(E.key);
+	}
+}
 
-	HashSet<GodotPhysXBody3D *> damped_now;
-	for (KeyValue<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>> &E : affected) {
+void GodotPhysXSpace3D::_apply_area_overrides() {
+	if (area_forces_dirty) {
+		_rebuild_area_force_bodies();
+	}
+
+	for (const KeyValue<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>> &E : area_force_bodies) {
 		GodotPhysXBody3D *body = E.key;
-		LocalVector<GodotPhysXArea3D *> &list = E.value;
-		list.sort_custom<AreaPriorityCompare>();
+		// A sleeping body is left alone (its damping was set while it was awake): it can stay asleep.
+		if (body->is_sleeping()) {
+			continue;
+		}
+		if (body->get_mode() != PhysicsServer3D::BODY_MODE_RIGID && body->get_mode() != PhysicsServer3D::BODY_MODE_RIGID_LINEAR) {
+			continue;
+		}
+		if (body->is_omitting_force_integration()) {
+			continue; // the node's own callback is the only force source
+		}
+		const LocalVector<GodotPhysXArea3D *> &list = E.value;
 
 		const Vector3 pos = body->get_transform().origin;
 		const real_t mass = MAX(body->get_mass(), (real_t)0.0001);
@@ -797,26 +839,15 @@ void GodotPhysXSpace3D::_apply_area_overrides() {
 		// scale, plus wind, as a force; the damping goes to the body's own
 		// solver damping, combined with its own per its modes.
 		const Vector3 builtin = gravity_scale == 0.0 ? Vector3() : gravity;
-		const Vector3 force = (grav * gravity_scale - builtin) * mass + wind;
-		if (!force.is_zero_approx()) {
-			body->apply_central_force(force);
-		}
+		body->apply_gravity_delta((grav * gravity_scale - builtin) * mass + wind);
 		body->set_area_damping(lin_damp, ang_damp);
-		damped_now.insert(body);
 	}
 	// gravity_scale other than 0 / 1 outside any overriding area: the rest of the scaled world gravity.
 	for (GodotPhysXBody3D *body : gravity_scaled_bodies) {
-		if (!affected.has(body)) {
+		if (!area_force_bodies.has(body)) {
 			body->apply_gravity_delta(gravity * (body->get_gravity_scale() - 1.0) * MAX(body->get_mass(), (real_t)0.0001));
 		}
 	}
-	// Bodies that left every overriding area go back to the defaults.
-	for (GodotPhysXBody3D *body : area_damped_bodies) {
-		if (!damped_now.has(body)) {
-			body->set_area_damping(default_linear_damp, default_angular_damp);
-		}
-	}
-	area_damped_bodies = damped_now;
 }
 
 void GodotPhysXSpace3D::call_queries() {

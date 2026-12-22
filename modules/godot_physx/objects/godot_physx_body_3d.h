@@ -320,8 +320,9 @@ public:
 	bool has_constant_forces() const { return !constant_force.is_zero_approx() || !constant_torque.is_zero_approx(); }
 	// Called by the space before simulate() for bodies with constant forces.
 	void apply_constant_forces();
-	// Called by the space before simulate() for a body whose gravity_scale isn't 0 or 1: PhysX gives it the full
-	// gravity, this adds the rest (`p_force` = (scale - 1) x gravity x mass); a sleeping body stays asleep.
+	// Called by the space before simulate() for a body whose gravity_scale isn't 0 or 1 (PhysX gives it the full
+	// gravity, this adds the rest: `p_force` = (scale - 1) x gravity x mass), and for area gravity and wind.
+	// A sleeping body gets nothing and stays asleep.
 	void apply_gravity_delta(const Vector3 &p_force);
 
 	void set_axis_velocity(const Vector3 &p_axis_velocity);

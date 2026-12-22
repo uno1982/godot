@@ -186,6 +186,7 @@ private:
 	ObjectID screen_space_world;
 	// The isosurface mesh is on (surface_mesh, unless screen_space draws the fluid instead).
 	bool _iso() const { return surface_mesh && !screen_space; }
+	void _mpm_sync_surface_mesh();
 	void _screen_space_attach();
 	void _screen_space_detach();
 	void _screen_space_publish(const float *p_transforms, int p_count);

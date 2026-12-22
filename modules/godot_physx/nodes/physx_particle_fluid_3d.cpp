@@ -640,6 +640,47 @@ void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 	rs->multimesh_set_visible_instances(multimesh, n);
 }
 
+// The MPM path's isosurface mesh: a marching-tetrahedra mesh over the solver's density grid, drawn with a
+// translucent water material (the particle MultiMesh stays hidden). Made or freed to match the render mode: a
+// mode switch doesn't rebuild an MPM fluid, so a mesh left behind would stay on screen, frozen, over the new mode.
+void PhysXParticleFluid3D::_mpm_sync_surface_mesh() {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (!_iso() || _is_granular()) {
+		if (array_mesh_instance.is_valid()) {
+			rs->free_rid(array_mesh_instance);
+			array_mesh_instance = RID();
+		}
+		if (array_mesh.is_valid()) {
+			rs->free_rid(array_mesh);
+			array_mesh = RID();
+		}
+		return;
+	}
+	if (array_mesh.is_valid() || !is_inside_tree()) {
+		return;
+	}
+	array_mesh = rs->mesh_create();
+	if (water_material.is_null()) {
+		Ref<StandardMaterial3D> m;
+		m.instantiate();
+		m->set_albedo(Color(0.12, 0.42, 0.62, 0.6));
+		m->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+		m->set_metallic(0.1);
+		m->set_roughness(0.06);
+		m->set_feature(BaseMaterial3D::FEATURE_REFRACTION, true);
+		m->set_refraction(0.05);
+		// Marching-tetrahedra output is not guaranteed watertight; render
+		// both sides so a stray inward-facing triangle does not read as a
+		// hole, and so the surface is still there when viewed from under.
+		m->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+		water_material = m;
+	}
+	array_mesh_instance = rs->instance_create2(array_mesh, get_world_3d()->get_scenario());
+	rs->instance_set_transform(array_mesh_instance, Transform3D());
+	rs->instance_set_custom_aabb(array_mesh_instance, AABB(Vector3(-100000, -100000, -100000), Vector3(200000, 200000, 200000)));
+	_apply_gi_mode(array_mesh_instance);
+}
+
 void PhysXParticleFluid3D::_make_fluid() {
 	if (multimesh.is_valid()) {
 		return;
@@ -682,30 +723,7 @@ void PhysXParticleFluid3D::_make_fluid() {
 		rs->instance_geometry_set_material_override(particle_instance, particle_override_mat.is_valid() ? particle_override_mat->get_rid() : RID());
 		_apply_gi_mode(particle_instance);
 
-		if (_iso()) {
-			// Marching-tetrahedra mesh over the solver's density grid, drawn with a
-			// translucent water material. The particle MultiMesh stays hidden.
-			array_mesh = rs->mesh_create();
-			if (water_material.is_null()) {
-				Ref<StandardMaterial3D> m;
-				m.instantiate();
-				m->set_albedo(Color(0.12, 0.42, 0.62, 0.6));
-				m->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
-				m->set_metallic(0.1);
-				m->set_roughness(0.06);
-				m->set_feature(BaseMaterial3D::FEATURE_REFRACTION, true);
-				m->set_refraction(0.05);
-				// Marching-tetrahedra output is not guaranteed watertight; render
-				// both sides so a stray inward-facing triangle does not read as a
-				// hole, and so the surface is still there when viewed from under.
-				m->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
-				water_material = m;
-			}
-			array_mesh_instance = rs->instance_create2(array_mesh, get_world_3d()->get_scenario());
-			rs->instance_set_transform(array_mesh_instance, Transform3D());
-			rs->instance_set_custom_aabb(array_mesh_instance, AABB(Vector3(-100000, -100000, -100000), Vector3(200000, 200000, 200000)));
-			_apply_gi_mode(array_mesh_instance);
-		}
+		_mpm_sync_surface_mesh();
 
 		mpm = memnew(MPMFluidSolver);
 		_mpm_in_flight.clear(); // serials start over with the new solver
@@ -1979,6 +1997,9 @@ void PhysXParticleFluid3D::_set_screen_space(bool p_enabled) {
 			}
 		}
 	}
+	if (mpm != nullptr) {
+		_mpm_sync_surface_mesh();
+	}
 }
 
 void PhysXParticleFluid3D::set_surface_mesh(bool p_enabled) {
@@ -1996,6 +2017,9 @@ void PhysXParticleFluid3D::set_surface_mesh(bool p_enabled) {
 				spawn();
 			}
 		}
+	}
+	if (mpm != nullptr) {
+		_mpm_sync_surface_mesh();
 	}
 	update_configuration_warnings();
 }

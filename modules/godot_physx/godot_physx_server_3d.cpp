@@ -1499,6 +1499,8 @@ void GodotPhysXServer3D::free_rid(RID p_rid) {
 		area_owner.free(p_rid);
 		memdelete(area);
 	} else if (GodotPhysXSpace3D *space = space_owner.get_or_null(p_rid)) {
+		// What's still in it leaves first (as on Godot Physics), or it would keep pointing at the freed space.
+		space->detach_all();
 		active_spaces.erase(space);
 		space_owner.free(p_rid);
 		memdelete(space);

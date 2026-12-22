@@ -324,6 +324,45 @@ void GodotPhysXSpace3D::hold_actor_materials(PxRigidActor *p_actor) {
 	}
 }
 
+void GodotPhysXSpace3D::detach_all() {
+	// Copied first: leaving takes each one out of these sets.
+	LocalVector<GodotPhysXSoftBody3D *> leaving_soft_bodies;
+	for (GodotPhysXSoftBody3D *sb : soft_bodies) {
+		leaving_soft_bodies.push_back(sb);
+	}
+	for (GodotPhysXSoftBody3D *sb : leaving_soft_bodies) {
+		sb->set_space(nullptr);
+	}
+	LocalVector<GodotPhysXCloth3D *> leaving_cloths;
+	for (GodotPhysXCloth3D *cloth : cloths) {
+		leaving_cloths.push_back(cloth);
+	}
+	for (GodotPhysXCloth3D *cloth : leaving_cloths) {
+		cloth->set_space(nullptr);
+	}
+	LocalVector<GodotPhysXParticleFluid3D *> leaving_fluids;
+	for (GodotPhysXParticleFluid3D *fluid : fluids) {
+		leaving_fluids.push_back(fluid);
+	}
+	for (GodotPhysXParticleFluid3D *fluid : leaving_fluids) {
+		fluid->set_space(nullptr);
+	}
+	LocalVector<GodotPhysXBody3D *> leaving_bodies;
+	for (GodotPhysXBody3D *body : bodies) {
+		leaving_bodies.push_back(body);
+	}
+	for (GodotPhysXBody3D *body : leaving_bodies) {
+		body->set_space(nullptr);
+	}
+	LocalVector<GodotPhysXArea3D *> leaving_areas;
+	for (GodotPhysXArea3D *area : areas) {
+		leaving_areas.push_back(area);
+	}
+	for (GodotPhysXArea3D *area : leaving_areas) {
+		area->set_space(nullptr);
+	}
+}
+
 GodotPhysXSpace3D::~GodotPhysXSpace3D() {
 	if (direct_state) {
 		memdelete(direct_state);

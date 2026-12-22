@@ -30,12 +30,10 @@
 
 #pragma once
 
-#include "godot_physx_vehicle_control.h"
+#include "physx_vehicle_base_3d.h"
 
 #include "core/math/vector3.h"
 #include "core/templates/local_vector.h"
-#include "scene/3d/node_3d.h"
-#include "scene/resources/physics_material.h"
 
 class PhysXVehicleWheel3D;
 
@@ -69,36 +67,26 @@ class PhysXVehicleWheel3D;
 //
 // Owns its own PxRigidDynamic directly (via configure_vehicle_track), not a
 // GodotPhysXBody3D -- same reasoning as PhysXVehicle3D's own doc comment.
-class PhysXTank3D : public Node3D {
-	GDCLASS(PhysXTank3D, Node3D);
+class PhysXTank3D : public PhysXVehicleBase3D {
+	GDCLASS(PhysXTank3D, PhysXVehicleBase3D);
 
 	friend class PhysXVehicleWheel3D;
 	LocalVector<PhysXVehicleWheel3D *> wheels;
-
-public:
-	enum CenterOfMassMode {
-		CENTER_OF_MASS_MODE_AUTO,
-		CENTER_OF_MASS_MODE_CUSTOM,
-	};
 
 protected:
 	static void _bind_methods();
 	void _notification(int p_what);
 	void _validate_property(PropertyInfo &p_property) const;
 
-public:
-	void set_mass(real_t p_mass);
-	real_t get_mass() const { return mass; }
-	void set_moment_of_inertia(const Vector3 &p_moi);
-	Vector3 get_moment_of_inertia() const { return moment_of_inertia; }
-	void set_center_of_mass_mode(CenterOfMassMode p_mode);
-	CenterOfMassMode get_center_of_mass_mode() const { return center_of_mass_mode; }
-	void set_center_of_mass(const Vector3 &p_center_of_mass);
-	const Vector3 &get_center_of_mass() const { return center_of_mass; }
-	void set_can_sleep(bool p_can_sleep);
-	bool is_able_to_sleep() const { return can_sleep; }
-	bool is_sleeping() const;
+	physx::PxRigidDynamic *_chassis_actor() const override;
+	void _rebuild_if_live() override;
+	uint32_t _tire_count() const override;
+	physx::PxReal *_tire_friction(uint32_t p_tire) override;
+	void _reset_wheel_motion() override;
+	void _set_wheel_query_self(GodotPhysXBody3D *p_body) override;
+	void _set_simulation_gravity(const physx::PxVec3 &p_gravity) override;
 
+public:
 	void set_max_engine_torque(real_t p_v);
 	real_t get_max_engine_torque() const { return max_engine_torque; }
 	void set_max_brake_torque(real_t p_v);
@@ -117,25 +105,9 @@ public:
 	void set_brake(real_t p_v) { brake = p_v; }
 	real_t get_brake() const { return brake; }
 
-	void set_collision_layer(uint32_t p_layer);
-	uint32_t get_collision_layer() const { return collision_layer; }
-	void set_collision_mask(uint32_t p_mask);
-	uint32_t get_collision_mask() const { return collision_mask; }
-
-	// The chassis box's contact material (friction / rough / bounce / absorbent); null = friction 0.5, bounce 0.1.
-	// Edited live in place, no rebuild. The wheels' grip is the tire model's, not this.
-	void set_physics_material_override(const Ref<PhysicsMaterial> &p_material);
-	Ref<PhysicsMaterial> get_physics_material_override() const { return physics_material_override; }
-
-	Vector3 get_linear_velocity() const;
-	PHYSX_VEHICLE_CONTROL_DECLARE()
-	real_t get_forward_speed() const;
-	Vector3 get_up() const;
-	Vector3 get_forward() const;
-
-	real_t get_wheel_jounce(int p_wheel) const;
-	real_t get_wheel_separation(int p_wheel) const;
-	Vector3 get_actor_position() const;
+	real_t get_forward_speed() const override;
+	real_t get_wheel_jounce(int p_wheel) const override;
+	real_t get_wheel_separation(int p_wheel) const override;
 
 	PackedStringArray get_configuration_warnings() const override;
 
@@ -143,20 +115,12 @@ public:
 	~PhysXTank3D();
 
 private:
-	real_t mass = 4000.0f;
-	Vector3 moment_of_inertia = Vector3(8000.0f, 9000.0f, 9000.0f);
-	CenterOfMassMode center_of_mass_mode = CENTER_OF_MASS_MODE_AUTO;
-	Vector3 center_of_mass;
-	bool can_sleep = true;
 	real_t max_engine_torque = 4000.0f;
 	real_t max_brake_torque = 8000.0f;
 
 	real_t left_ratio = 0.0f;
 	real_t right_ratio = 0.0f;
 	real_t brake = 0.0f;
-	uint32_t collision_layer = 1;
-	uint32_t collision_mask = 1;
-	Ref<PhysicsMaterial> physics_material_override;
 
 	// Opaque pointer to the real VehicleTrack composition (kept out of this
 	// header so nothing outside physx_tank_3d.cpp needs vehicle/PxVehicleAPI.h).
@@ -178,13 +142,9 @@ private:
 	// within the same frame into one deferred call -- so it only actually
 	// rebuilds once, after every wheel has finished entering the tree --
 	// fixed it.
+	// (_rebuild_if_live() only schedules _do_deferred_rebuild().)
 	bool rebuild_scheduled = false;
-	void _rebuild_if_live();
-	void _chassis_material(real_t &r_friction, real_t &r_bounce) const;
-	void _chassis_material_changed();
 	void _do_deferred_rebuild();
 	bool _build();
 	void _destroy();
 };
-
-VARIANT_ENUM_CAST(PhysXTank3D::CenterOfMassMode);

@@ -63,6 +63,7 @@ def get_doc_classes():
         "PXTGIEmissionMeter",
         "PhysXShaderOptimizer",
         "PhysXVehicle3D",
+        "PhysXVehicleBase3D",
         "PhysXVehicleWheel3D",
         "PhysXMotorcycle3D",
         "PhysXTank3D",

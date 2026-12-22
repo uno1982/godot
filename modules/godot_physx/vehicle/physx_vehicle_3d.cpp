@@ -49,8 +49,6 @@ struct PhysXVehicle3D::Impl {
 	Vehicle4W vehicle;
 	PxVehiclePhysXSimulationContext simulationContext;
 	PxScene *scene = nullptr;
-	PxReal sleep_threshold = 0.0f;
-	PxReal time_before_sleep = 0.0f;
 	bool built = false;
 	// wheel_order[Vehicle4W::WHEEL_FL/FR/RL/RR] = index into the parent's own
 	// `wheels` vector (child-registration order) for that canonical slot --
@@ -64,7 +62,6 @@ PhysXVehicle3D::PhysXVehicle3D() {
 
 PhysXVehicle3D::~PhysXVehicle3D() {
 	_destroy();
-	_control_free();
 	memdelete(impl);
 }
 
@@ -185,8 +182,8 @@ bool PhysXVehicle3D::_build() {
 		wc.use_as_traction = w->is_used_as_traction();
 	}
 
-	impl->sleep_threshold = (PxReal)space->get_sleep_energy_threshold();
-	impl->time_before_sleep = (PxReal)space->get_time_before_sleep();
+	sleep_threshold = (PxReal)space->get_sleep_energy_threshold();
+	time_before_sleep = (PxReal)space->get_time_before_sleep();
 	const PxTransform pose = to_px(get_global_transform());
 	// Made and added where the scene may be touched, and waited for (see GodotPhysXServer3D::run_on_physics_thread()).
 	GodotPhysXServer3D::run_on_physics_thread([&]() {
@@ -197,8 +194,8 @@ bool PhysXVehicle3D::_build() {
 		v.physxActor.rigidBody->setGlobalPose(pose);
 		PxRigidDynamic *dynamic_body = v.physxActor.rigidBody->is<PxRigidDynamic>();
 		ERR_FAIL_NULL(dynamic_body);
-		dynamic_body->setSleepThreshold(can_sleep && GodotPhysXProjectSettings::allow_sleep ? impl->sleep_threshold : 0.0f);
-		dynamic_body->setWakeCounter(impl->time_before_sleep);
+		dynamic_body->setSleepThreshold(can_sleep && GodotPhysXProjectSettings::allow_sleep ? sleep_threshold : 0.0f);
+		dynamic_body->setWakeCounter(time_before_sleep);
 		scene->addActor(*v.physxActor.rigidBody);
 		v.physxActor.rigidBody->setName("PhysXVehicle3D");
 
@@ -211,7 +208,38 @@ bool PhysXVehicle3D::_build() {
 	return impl->built;
 }
 
-PHYSX_VEHICLE_CONTROL_DEFINE(PhysXVehicle3D, 4)
+PxRigidDynamic *PhysXVehicle3D::_chassis_actor() const {
+	return impl->built ? impl->vehicle.physxActor.rigidBody->is<PxRigidDynamic>() : nullptr;
+}
+
+PxReal *PhysXVehicle3D::_tire_friction(uint32_t p_tire) {
+	return &impl->vehicle.physxMaterialFrictionParams[p_tire].defaultFriction;
+}
+
+void PhysXVehicle3D::_reset_wheel_motion() {
+	for (uint32_t i = 0; i < 4; i++) {
+		impl->vehicle.wheelRigidBody1dStates[i].setToDefault();
+		impl->vehicle.tireStickyStates[i].setToDefault();
+	}
+	impl->vehicle.stop_drivetrain();
+}
+
+void PhysXVehicle3D::_set_wheel_query_self(GodotPhysXBody3D *p_body) {
+	impl->vehicle.wheelQueryFilter.self_body = p_body;
+}
+
+void PhysXVehicle3D::_set_simulation_gravity(const PxVec3 &p_gravity) {
+	impl->simulationContext.gravity = p_gravity;
+}
+
+void PhysXVehicle3D::_mass_changed() {
+	// Wheel gizmos estimate rest ride height from this vehicle's own mass
+	// (sprung_mass = mass * 0.25, matching configure_vehicle4w()) -- refresh
+	// them so the editor preview stays accurate as mass is tuned.
+	for (PhysXVehicleWheel3D *w : wheels) {
+		w->update_gizmos();
+	}
+}
 PHYSX_VEHICLE_ENGINE_DEFINE(PhysXVehicle3D)
 
 void PhysXVehicle3D::_destroy() {
@@ -313,21 +341,6 @@ void PhysXVehicle3D::_notification(int p_what) {
 	}
 }
 
-Vector3 PhysXVehicle3D::get_linear_velocity() const {
-	// The chassis actor's own velocity, not the vehicle state's copy (that one is
-	// refreshed only when the vehicle steps, so a velocity just set or an impulse
-	// just applied would read back a step late).
-	return _control_body() != nullptr ? to_godot(_chassis_linear_velocity()) : Vector3();
-}
-
-Vector3 PhysXVehicle3D::get_forward() const {
-	if (!impl->built) {
-		return get_global_transform().basis.get_column(2).normalized();
-	}
-	const PxTransform actor_pose = _chassis_pose();
-	return to_godot(actor_pose.q.getBasisVector2());
-}
-
 real_t PhysXVehicle3D::get_forward_speed() const {
 	if (!impl->built) {
 		return 0.0;
@@ -369,13 +382,6 @@ real_t PhysXVehicle3D::get_wheel_separation(int p_wheel) const {
 	return 0.0;
 }
 
-Vector3 PhysXVehicle3D::get_actor_position() const {
-	if (!impl->built) {
-		return Vector3();
-	}
-	return to_godot(_chassis_pose().p);
-}
-
 PackedStringArray PhysXVehicle3D::get_configuration_warnings() const {
 	PackedStringArray warnings = Node3D::get_configuration_warnings();
 	bool has_box_shape = false;
@@ -409,59 +415,6 @@ PackedStringArray PhysXVehicle3D::get_configuration_warnings() const {
 		_rebuild_if_live(); \
 	}
 
-void PhysXVehicle3D::set_mass(real_t p_mass) {
-	mass = p_mass;
-	// Wheel gizmos estimate rest ride height from this vehicle's own mass
-	// (sprung_mass = mass * 0.25, matching configure_vehicle4w()) -- refresh
-	// them so the editor preview stays accurate as mass is tuned.
-	for (PhysXVehicleWheel3D *w : wheels) {
-		w->update_gizmos();
-	}
-	_rebuild_if_live();
-}
-void PhysXVehicle3D::set_moment_of_inertia(const Vector3 &p_moi) {
-	moment_of_inertia = p_moi;
-	_rebuild_if_live();
-}
-void PhysXVehicle3D::set_center_of_mass_mode(CenterOfMassMode p_mode) {
-	if (center_of_mass_mode == p_mode) {
-		return;
-	}
-	center_of_mass_mode = p_mode;
-	notify_property_list_changed();
-	_rebuild_if_live();
-}
-void PhysXVehicle3D::set_center_of_mass(const Vector3 &p_center_of_mass) {
-	if (center_of_mass == p_center_of_mass) {
-		return;
-	}
-	ERR_FAIL_COND(center_of_mass_mode != CENTER_OF_MASS_MODE_CUSTOM);
-	center_of_mass = p_center_of_mass;
-	_rebuild_if_live();
-}
-void PhysXVehicle3D::set_can_sleep(bool p_can_sleep) {
-	if (can_sleep == p_can_sleep) {
-		return;
-	}
-	can_sleep = p_can_sleep;
-	if (impl->built) {
-		PxRigidDynamic *body = impl->vehicle.physxActor.rigidBody->is<PxRigidDynamic>();
-		ERR_FAIL_NULL(body);
-		const PxReal threshold = can_sleep && GodotPhysXProjectSettings::allow_sleep ? impl->sleep_threshold : 0.0f;
-		const PxReal wake_counter = impl->time_before_sleep;
-		GodotPhysXServer3D::run_on_physics_thread([=]() {
-			body->setSleepThreshold(threshold);
-			body->setWakeCounter(wake_counter);
-			if (!p_can_sleep) {
-				body->wakeUp();
-			}
-		});
-	}
-}
-
-bool PhysXVehicle3D::is_sleeping() const {
-	return impl->built && _chassis_sleeping();
-}
 PHYSX_VEHICLE_SETTER(max_engine_torque, max_engine_torque)
 PHYSX_VEHICLE_SETTER(limited_slip_front_bias, limited_slip_front_bias)
 PHYSX_VEHICLE_SETTER(limited_slip_front_target, limited_slip_front_target)
@@ -488,61 +441,7 @@ void PhysXVehicle3D::set_differential(Differential p_differential) {
 	_rebuild_if_live();
 }
 
-void PhysXVehicle3D::set_collision_layer(uint32_t p_layer) {
-	collision_layer = p_layer;
-	_rebuild_if_live();
-}
-void PhysXVehicle3D::set_collision_mask(uint32_t p_mask) {
-	collision_mask = p_mask;
-	_rebuild_if_live();
-}
-
-void PhysXVehicle3D::set_physics_material_override(const Ref<PhysicsMaterial> &p_material) {
-	if (physics_material_override == p_material) {
-		return;
-	}
-	if (physics_material_override.is_valid()) {
-		physics_material_override->disconnect_changed(callable_mp(this, &PhysXVehicle3D::_chassis_material_changed));
-	}
-	physics_material_override = p_material;
-	if (physics_material_override.is_valid()) {
-		physics_material_override->connect_changed(callable_mp(this, &PhysXVehicle3D::_chassis_material_changed));
-	}
-	_chassis_material_changed();
-}
-
-void PhysXVehicle3D::_chassis_material(real_t &r_friction, real_t &r_bounce) const {
-	if (physics_material_override.is_valid()) {
-		r_friction = physics_material_override->computed_friction();
-		r_bounce = physics_material_override->computed_bounce();
-	} else {
-		r_friction = 0.5;
-		r_bounce = 0.1;
-	}
-}
-
-// The chassis material is the vehicle's own (see configure_*()), so it is edited in place -- no rebuild.
-void PhysXVehicle3D::_chassis_material_changed() {
-	if (!impl->built) {
-		return; // the next build reads it
-	}
-	real_t friction, bounce;
-	_chassis_material(friction, bounce);
-	PxRigidActor *actor = impl->vehicle.physxActor.rigidBody;
-	GodotPhysXServer3D::run_on_physics_thread([=]() {
-		godot_physx_apply_material_to_simulation_shapes(actor, friction, bounce);
-		// A material change doesn't wake the actor: one resting on its roof would keep sleeping on the old grip.
-		PxRigidDynamic *body = actor ? actor->is<PxRigidDynamic>() : nullptr;
-		if (body && body->getScene()) {
-			body->wakeUp();
-		}
-	});
-}
-
 void PhysXVehicle3D::_validate_property(PropertyInfo &p_property) const {
-	if (center_of_mass_mode != CENTER_OF_MASS_MODE_CUSTOM && p_property.name == "center_of_mass") {
-		p_property.usage = PROPERTY_USAGE_NO_EDITOR;
-	}
 	_engine_validate_property(p_property);
 	// The differential is the engine drive's, and limited_slip_* only for the limited slip one.
 	const String name = p_property.name;
@@ -553,26 +452,6 @@ void PhysXVehicle3D::_validate_property(PropertyInfo &p_property) const {
 }
 
 void PhysXVehicle3D::_bind_methods() {
-	BIND_ENUM_CONSTANT(CENTER_OF_MASS_MODE_AUTO);
-	BIND_ENUM_CONSTANT(CENTER_OF_MASS_MODE_CUSTOM);
-
-	ClassDB::bind_method(D_METHOD("set_mass", "mass"), &PhysXVehicle3D::set_mass);
-	ClassDB::bind_method(D_METHOD("get_mass"), &PhysXVehicle3D::get_mass);
-	ClassDB::bind_method(D_METHOD("set_moment_of_inertia", "moi"), &PhysXVehicle3D::set_moment_of_inertia);
-	ClassDB::bind_method(D_METHOD("get_moment_of_inertia"), &PhysXVehicle3D::get_moment_of_inertia);
-	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "mass", PROPERTY_HINT_RANGE, "1,10000,1,or_greater"), "set_mass", "get_mass");
-	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "moment_of_inertia"), "set_moment_of_inertia", "get_moment_of_inertia");
-	ClassDB::bind_method(D_METHOD("set_center_of_mass_mode", "mode"), &PhysXVehicle3D::set_center_of_mass_mode);
-	ClassDB::bind_method(D_METHOD("get_center_of_mass_mode"), &PhysXVehicle3D::get_center_of_mass_mode);
-	ClassDB::bind_method(D_METHOD("set_center_of_mass", "center_of_mass"), &PhysXVehicle3D::set_center_of_mass);
-	ClassDB::bind_method(D_METHOD("get_center_of_mass"), &PhysXVehicle3D::get_center_of_mass);
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "center_of_mass_mode", PROPERTY_HINT_ENUM, "Auto,Custom"), "set_center_of_mass_mode", "get_center_of_mass_mode");
-	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "center_of_mass", PROPERTY_HINT_RANGE, "-10,10,0.01,or_less,or_greater,suffix:m"), "set_center_of_mass", "get_center_of_mass");
-	ClassDB::bind_method(D_METHOD("set_can_sleep", "able_to_sleep"), &PhysXVehicle3D::set_can_sleep);
-	ClassDB::bind_method(D_METHOD("is_able_to_sleep"), &PhysXVehicle3D::is_able_to_sleep);
-	ClassDB::bind_method(D_METHOD("is_sleeping"), &PhysXVehicle3D::is_sleeping);
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "can_sleep"), "set_can_sleep", "is_able_to_sleep");
-
 	BIND_ENUM_CONSTANT(DIFFERENTIAL_OPEN);
 	BIND_ENUM_CONSTANT(DIFFERENTIAL_LIMITED_SLIP);
 	ClassDB::bind_method(D_METHOD("set_max_engine_torque", "value"), &PhysXVehicle3D::set_max_engine_torque);
@@ -640,24 +519,5 @@ void PhysXVehicle3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_reverse"), &PhysXVehicle3D::is_reverse);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "reverse"), "set_reverse", "is_reverse");
 	PHYSX_VEHICLE_ENGINE_BIND_CONTROLS(PhysXVehicle3D)
-
-	ClassDB::bind_method(D_METHOD("set_collision_layer", "layer"), &PhysXVehicle3D::set_collision_layer);
-	ClassDB::bind_method(D_METHOD("get_collision_layer"), &PhysXVehicle3D::get_collision_layer);
-	ClassDB::bind_method(D_METHOD("set_collision_mask", "mask"), &PhysXVehicle3D::set_collision_mask);
-	ClassDB::bind_method(D_METHOD("get_collision_mask"), &PhysXVehicle3D::get_collision_mask);
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "collision_layer", PROPERTY_HINT_LAYERS_3D_PHYSICS), "set_collision_layer", "get_collision_layer");
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "collision_mask", PROPERTY_HINT_LAYERS_3D_PHYSICS), "set_collision_mask", "get_collision_mask");
-	ClassDB::bind_method(D_METHOD("set_physics_material_override", "physics_material_override"), &PhysXVehicle3D::set_physics_material_override);
-	ClassDB::bind_method(D_METHOD("get_physics_material_override"), &PhysXVehicle3D::get_physics_material_override);
-	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "physics_material_override", PROPERTY_HINT_RESOURCE_TYPE, PhysicsMaterial::get_class_static()), "set_physics_material_override", "get_physics_material_override");
-
-	ClassDB::bind_method(D_METHOD("get_linear_velocity"), &PhysXVehicle3D::get_linear_velocity);
-	ClassDB::bind_method(D_METHOD("get_forward_speed"), &PhysXVehicle3D::get_forward_speed);
-	ClassDB::bind_method(D_METHOD("get_forward"), &PhysXVehicle3D::get_forward);
-	ClassDB::bind_method(D_METHOD("get_wheel_jounce", "wheel"), &PhysXVehicle3D::get_wheel_jounce);
-	ClassDB::bind_method(D_METHOD("get_wheel_separation", "wheel"), &PhysXVehicle3D::get_wheel_separation);
-	ClassDB::bind_method(D_METHOD("get_actor_position"), &PhysXVehicle3D::get_actor_position);
-
 	ADD_GROUP("", "");
-	PHYSX_VEHICLE_CONTROL_BIND(PhysXVehicle3D)
 }

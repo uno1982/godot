@@ -490,26 +490,61 @@ void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 	}
 
 	LocalVector<Vector3> impulses;
+	uint64_t impulse_serial = 0;
 	// Granular runs async (visuals a frame late, GPU overlapped); fluid syncs so
 	// its coupling reaction stays in phase with the rigid bodies.
-	mpm->step(p_delta, cols, &impulses, want_surface, _is_granular());
+	const uint64_t serial = mpm->step(p_delta, cols, &impulses, want_surface, _is_granular(), &impulse_serial);
+	if (serial != 0) {
+		MPMStepTargets step_targets;
+		step_targets.serial = serial;
+		step_targets.targets.resize(col_src.size());
+		for (uint32_t i = 0; i < col_src.size(); i++) {
+			MPMImpulseTarget &t = step_targets.targets[i];
+			if (col_src[i].chunk_emitter != nullptr) {
+				t.chunk_emitter = col_src[i].chunk_emitter->get_instance_id();
+				t.chunk_index = col_src[i].chunk_index;
+				t.chunk_mass = MAX(cols[i].extents.x * cols[i].extents.y * cols[i].extents.z * 8.0f * 1200.0f, 0.001f);
+			} else if (col_src[i].node != nullptr) {
+				t.node = col_src[i].node->get_instance_id();
+			}
+		}
+		_mpm_in_flight.push_back(step_targets);
+	}
+
+	// The impulses belong to an earlier step: find what it was fed. Older steps' impulses never come (each
+	// readback replaces the last), so drop them; keep a few in case a step had no colliders to read back.
+	const LocalVector<MPMImpulseTarget> *targets = nullptr;
+	if (!impulses.is_empty()) {
+		while (!_mpm_in_flight.is_empty() && _mpm_in_flight[0].serial < impulse_serial) {
+			_mpm_in_flight.remove_at(0);
+		}
+		if (!_mpm_in_flight.is_empty() && _mpm_in_flight[0].serial == impulse_serial) {
+			targets = &_mpm_in_flight[0].targets;
+		}
+	}
+	while (_mpm_in_flight.size() > 8) {
+		_mpm_in_flight.remove_at(0);
+	}
 
 	// Reaction: push the coupled bodies back with the fluid's impulse. Clamp to a
 	// sane per-frame velocity change so a solver blow-up can't launch anything
 	// across the level.
-	for (uint32_t i = 0; i < impulses.size() && i < col_src.size(); i++) {
-		const ColliderSource &src = col_src[i];
-		if (src.chunk_emitter != nullptr) {
+	for (uint32_t i = 0; targets != nullptr && i < impulses.size() && i < targets->size(); i++) {
+		const MPMImpulseTarget &src = (*targets)[i];
+		if (src.chunk_emitter.is_valid()) {
+			PhysXChunkEmitter3D *emitter = Object::cast_to<PhysXChunkEmitter3D>(ObjectDB::get_instance(src.chunk_emitter));
+			if (emitter == nullptr) {
+				continue;
+			}
 			Vector3 imp = impulses[i];
-			const float m = MAX(cols[i].extents.x * cols[i].extents.y * cols[i].extents.z * 8.0f * 1200.0f, 0.001f);
-			const float cap = m * 20.0f;
+			const float cap = src.chunk_mass * 20.0f;
 			if (imp.length() > cap) {
 				imp = imp.normalized() * cap;
 			}
-			src.chunk_emitter->apply_chunk_impulse(src.chunk_index, imp);
+			emitter->apply_chunk_impulse(src.chunk_index, imp);
 			continue;
 		}
-		RigidBody3D *rb = Object::cast_to<RigidBody3D>(src.node);
+		RigidBody3D *rb = Object::cast_to<RigidBody3D>(ObjectDB::get_instance(src.node));
 		if (rb == nullptr || rb->is_freeze_enabled()) {
 			continue;
 		}
@@ -673,6 +708,7 @@ void PhysXParticleFluid3D::_make_fluid() {
 		}
 
 		mpm = memnew(MPMFluidSolver);
+		_mpm_in_flight.clear(); // serials start over with the new solver
 		if (!mpm->has_device()) {
 			WARN_PRINT_ONCE("PhysXParticleFluid3D: the MPM compute solver could not start (no RenderingDevice / compute support).");
 		}

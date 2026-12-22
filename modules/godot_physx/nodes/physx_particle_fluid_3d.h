@@ -112,6 +112,19 @@ private:
 	bool mpm_auto_colliders = false;
 	RID _mpm_query_shape; // box shape reused for the auto-collider overlap query
 	HashMap<ObjectID, Vector3> _mpm_prev_pos; // last frame's position, for velocity of non-rigid colliders
+	// The bodies each MPM step was fed, by step serial: a step's reaction impulses come back a few frames later,
+	// in that step's collider order, and must go to its bodies (the list is rebuilt and re-sorted every frame).
+	struct MPMImpulseTarget {
+		ObjectID node; // a RigidBody3D, or
+		ObjectID chunk_emitter; // the emitter of a debris chunk
+		int chunk_index = -1;
+		float chunk_mass = 0.0f;
+	};
+	struct MPMStepTargets {
+		uint64_t serial = 0;
+		LocalVector<MPMImpulseTarget> targets;
+	};
+	LocalVector<MPMStepTargets> _mpm_in_flight;
 
 	uint32_t _mpm_surface_tick = 0; // isosurface is re-marched + read back every Nth step, not every step
 	double _mpm_accum = 0.0; // frame-delta accumulator so the MPM solve is capped at ~60 Hz

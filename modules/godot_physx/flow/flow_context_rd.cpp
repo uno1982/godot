@@ -965,8 +965,9 @@ void destroy(Context *p_context) {
 		memdelete(p);
 	}
 	c->rd->free_rid(c->fence);
-	// In-flight async callbacks still hold the Callbacks object; it outlives
-	// the context with a null context pointer and is reclaimed with them.
+	// Readbacks still in flight are bound to Callbacks with callable_mp, which
+	// checks ObjectDB before calling: once it is freed they are dropped. Both
+	// this and the callbacks run on the render thread, so they cannot race.
 	memdelete(c->callbacks);
 	memdelete(c);
 }

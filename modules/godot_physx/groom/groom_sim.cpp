@@ -31,6 +31,7 @@
 #include "groom_sim.h"
 
 #include "../godot_physx_render_thread.h"
+#include "../godot_physx_shader_parse.h"
 #include "physx_groom.h"
 
 #include "servers/rendering/rendering_device.h"
@@ -225,7 +226,7 @@ bool ensure_shared(RenderingDevice *p_rd) {
 	shared_failed = true;
 	Ref<RDShaderFile> file;
 	file.instantiate();
-	ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(SIM_SHADER) != OK, false, "PhysXGroom3D: the simulation shader failed to compile.");
+	ERR_FAIL_COND_V_MSG(physx_parse_shader(file, SIM_SHADER) != OK, false, "PhysXGroom3D: the simulation shader failed to compile.");
 	Ref<RDShaderSPIRV> spirv = file->get_spirv();
 	ERR_FAIL_COND_V(spirv.is_null(), false);
 	const String err = spirv->get_stage_compile_error(RD::SHADER_STAGE_COMPUTE);

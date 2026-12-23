@@ -30,6 +30,7 @@
 
 #include "mpm_fluid_solver.h"
 
+#include "../godot_physx_shader_parse.h"
 #include "mpm_bs_bdispatch.glsl.gen.h"
 #include "mpm_bs_binsert.glsl.gen.h"
 #include "mpm_bs_clear.glsl.gen.h"
@@ -287,7 +288,7 @@ void MPMFluidSolverGPU::rt_compile(Ref<MPMFluidSolverGPU> p_self) {
 		}
 		Ref<RDShaderFile> sf;
 		sf.instantiate();
-		if (sf->parse_versions_from_text(src[i]) != OK) {
+		if (physx_parse_shader(sf, src[i]) != OK) {
 			ERR_PRINT(vformat("MPMFluidSolver: compute shader %d failed to compile.", i));
 			return;
 		}
@@ -305,7 +306,7 @@ bool MPMFluidSolverGPU::_ensure_bs_march_pipeline() {
 	}
 	Ref<RDShaderFile> sf;
 	sf.instantiate();
-	if (sf->parse_versions_from_text(mpm_bs_march_shader_glsl) != OK) {
+	if (physx_parse_shader(sf, mpm_bs_march_shader_glsl) != OK) {
 		ERR_PRINT("MPMFluidSolver: block-sparse march (isosurface) shader failed to compile.");
 		return false;
 	}

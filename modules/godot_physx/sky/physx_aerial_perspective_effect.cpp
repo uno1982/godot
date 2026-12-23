@@ -31,6 +31,7 @@
 #include "physx_aerial_perspective_effect.h"
 
 #include "../godot_physx_render_thread.h"
+#include "../godot_physx_shader_parse.h"
 #include "physx_sky_clouds_glsl.h"
 
 #include "core/object/callable_mp.h"
@@ -141,7 +142,7 @@ bool PhysXAerialPerspectiveEffect::_ensure(RenderingDevice *p_rd) {
 	Ref<RDShaderFile> file;
 	file.instantiate();
 	const String source = String(AERIAL_SHADER).replace("@AERIAL_LOOKUP@", physx_sky_clouds::AERIAL_LOOKUP);
-	ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(source) != OK, false, "PhysXSkyAtmosphere3D: the aerial perspective shader failed to parse.");
+	ERR_FAIL_COND_V_MSG(physx_parse_shader(file, source) != OK, false, "PhysXSkyAtmosphere3D: the aerial perspective shader failed to parse.");
 	Ref<RDShaderSPIRV> spirv = file->get_spirv();
 	ERR_FAIL_COND_V(spirv.is_null(), false);
 	for (RD::ShaderStage stage : { RD::SHADER_STAGE_VERTEX, RD::SHADER_STAGE_FRAGMENT }) {

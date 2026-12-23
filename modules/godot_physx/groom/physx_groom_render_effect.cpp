@@ -31,6 +31,7 @@
 #include "physx_groom_render_effect.h"
 
 #include "../godot_physx_render_thread.h"
+#include "../godot_physx_shader_parse.h"
 #include "../nodes/physx_compositor_effects.h"
 #include "groom_shading.h"
 
@@ -717,12 +718,7 @@ bool PhysXGroomRenderEffect::_ensure(RenderingDevice *p_rd, bool p_layered) {
 		Ref<RDShaderFile> file;
 		file.instantiate();
 		const String source = String(SHADERS[i]).replace("@PARAMS@", PARAMS).replace("@IMAGES@", IMAGES).replace("@LAYERED@", p_layered ? "#define LAYERED" : "");
-		const Error parsed = file->parse_versions_from_text(source);
-		Ref<RDShaderSPIRV> spirv = file->get_spirv();
-		ERR_FAIL_COND_V_MSG(parsed != OK && spirv.is_null(), false, vformat("PhysXGroom3D: screen-space %s shader failed to parse: %s", PASS_NAMES[i], file->get_base_error()));
-		ERR_FAIL_COND_V(spirv.is_null(), false);
-		const String err = spirv->get_stage_compile_error(RD::SHADER_STAGE_COMPUTE);
-		ERR_FAIL_COND_V_MSG(!err.is_empty(), false, vformat("PhysXGroom3D: screen-space %s shader: %s", PASS_NAMES[i], err));
+		ERR_FAIL_COND_V_MSG(physx_parse_shader(file, source) != OK, false, vformat("PhysXGroom3D: screen-space %s shader failed to compile.", PASS_NAMES[i]));
 		shaders[l][i] = p_rd->shader_create_from_spirv(file->get_spirv_stages());
 		ERR_FAIL_COND_V(!shaders[l][i].is_valid(), false);
 		pipelines[l][i] = p_rd->compute_pipeline_create(shaders[l][i]);
@@ -735,7 +731,7 @@ bool PhysXGroomRenderEffect::_ensure(RenderingDevice *p_rd, bool p_layered) {
 	{
 		Ref<RDShaderFile> file;
 		file.instantiate();
-		ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(String(DEPTH_SHADER).replace("@PARAMS@", PARAMS)) != OK, false, "PhysXGroom3D: screen-space depth shader failed to compile.");
+		ERR_FAIL_COND_V_MSG(physx_parse_shader(file, String(DEPTH_SHADER).replace("@PARAMS@", PARAMS)) != OK, false, "PhysXGroom3D: screen-space depth shader failed to compile.");
 		Ref<RDShaderSPIRV> spirv = file->get_spirv();
 		ERR_FAIL_COND_V(spirv.is_null(), false);
 		for (RD::ShaderStage stage : { RD::SHADER_STAGE_VERTEX, RD::SHADER_STAGE_FRAGMENT }) {

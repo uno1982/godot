@@ -30,6 +30,7 @@
 
 #include "water_wake_solver.h"
 
+#include "../godot_physx_shader_parse.h"
 #include "water_wake.glsl.gen.h"
 
 #include "core/math/math_funcs.h"
@@ -57,7 +58,7 @@ void WaterWakeSolverGPU::rt_compile(Ref<WaterWakeSolverGPU> p_self) {
 	}
 	Ref<RDShaderFile> sf;
 	sf.instantiate();
-	if (sf->parse_versions_from_text(water_wake_shader_glsl) != OK) {
+	if (physx_parse_shader(sf, water_wake_shader_glsl) != OK) {
 		ERR_PRINT("WaterWakeSolver: the compute shader failed to compile.");
 		return;
 	}

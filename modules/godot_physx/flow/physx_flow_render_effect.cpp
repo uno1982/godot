@@ -31,6 +31,7 @@
 #include "physx_flow_render_effect.h"
 
 #include "../godot_physx_render_thread.h"
+#include "../godot_physx_shader_parse.h"
 #include "../nodes/physx_compositor_effects.h"
 #include "../nodes/physx_light_shafts_effect.h"
 #include "flow_backend.h"
@@ -317,7 +318,7 @@ bool PhysXFlowRenderEffect::_ensure_split(RenderingDevice *p_rd, const Size2i &p
 		for (int i = 0; i < 2; i++) {
 			Ref<RDShaderFile> file;
 			file.instantiate();
-			ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(i == 0 ? SPLIT_SHADER : DEPTH_COPY_SHADER) != OK, false, "PhysXFlowRenderEffect: Split shaders failed to compile.");
+			ERR_FAIL_COND_V_MSG(physx_parse_shader(file, i == 0 ? SPLIT_SHADER : DEPTH_COPY_SHADER) != OK, false, "PhysXFlowRenderEffect: Split shaders failed to compile.");
 			const RID shader = p_rd->shader_create_from_spirv(file->get_spirv_stages());
 			ERR_FAIL_COND_V(!shader.is_valid(), false);
 			const RID pipeline = p_rd->compute_pipeline_create(shader);
@@ -425,7 +426,7 @@ bool PhysXFlowRenderEffect::_ensure_copy_pipeline(RenderingDevice *p_rd) {
 	}
 	Ref<RDShaderFile> file;
 	file.instantiate();
-	if (file->parse_versions_from_text(COPY_SHADER) != OK) {
+	if (physx_parse_shader(file, COPY_SHADER) != OK) {
 		copy_failed = true;
 		ERR_FAIL_V_MSG(false, "PhysXFlowRenderEffect: copy shader failed to compile.");
 	}
@@ -435,7 +436,7 @@ bool PhysXFlowRenderEffect::_ensure_copy_pipeline(RenderingDevice *p_rd) {
 	}
 	Ref<RDShaderFile> write_file;
 	write_file.instantiate();
-	if (write_file->parse_versions_from_text(WRITE_BACK_SHADER) == OK) {
+	if (physx_parse_shader(write_file, WRITE_BACK_SHADER) == OK) {
 		write_back_shader = p_rd->shader_create_from_spirv(write_file->get_spirv_stages());
 	}
 	copy_sampler = p_rd->sampler_create(RD::SamplerState());

@@ -31,6 +31,7 @@
 #include "physx_cloud_scene_effect.h"
 
 #include "../godot_physx_render_thread.h"
+#include "../godot_physx_shader_parse.h"
 #include "physx_sky_clouds_glsl.h"
 
 #include "core/object/callable_mp.h"
@@ -278,7 +279,7 @@ void put_matrix(float *r_dst, const Projection &p_m) {
 RID compile_compute(RenderingDevice *p_rd, const String &p_source, const char *p_name) {
 	Ref<RDShaderFile> file;
 	file.instantiate();
-	ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(p_source) != OK, RID(), vformat("PhysXSkyAtmosphere3D: the %s shader failed to parse.", p_name));
+	ERR_FAIL_COND_V_MSG(physx_parse_shader(file, p_source) != OK, RID(), vformat("PhysXSkyAtmosphere3D: the %s shader failed to parse.", p_name));
 	Ref<RDShaderSPIRV> spirv = file->get_spirv();
 	ERR_FAIL_COND_V(spirv.is_null(), RID());
 	const String err = spirv->get_stage_compile_error(RD::SHADER_STAGE_COMPUTE);
@@ -347,7 +348,7 @@ bool PhysXCloudSceneEffect::_ensure(RenderingDevice *p_rd) {
 
 	Ref<RDShaderFile> file;
 	file.instantiate();
-	ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(COMPOSITE_SHADER) != OK, false, "PhysXSkyAtmosphere3D: the cloud composite shader failed to parse.");
+	ERR_FAIL_COND_V_MSG(physx_parse_shader(file, COMPOSITE_SHADER) != OK, false, "PhysXSkyAtmosphere3D: the cloud composite shader failed to parse.");
 	Ref<RDShaderSPIRV> spirv = file->get_spirv();
 	ERR_FAIL_COND_V(spirv.is_null(), false);
 	for (RD::ShaderStage stage : { RD::SHADER_STAGE_VERTEX, RD::SHADER_STAGE_FRAGMENT }) {

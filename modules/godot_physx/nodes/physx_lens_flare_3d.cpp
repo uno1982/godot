@@ -92,6 +92,7 @@ void PhysXLensFlare3D::_publish() {
 	// twilight). One not on a light is always preferred.
 	const Light3D *light = Object::cast_to<Light3D>(get_parent());
 	s.priority = light != nullptr ? PhysXSkyAtmosphere3D::get_clear_sky_energy(light) : 1e9f;
+	s.world = attached_world;
 	PhysXLensFlareEffect::set_flare(get_instance_id(), s);
 }
 

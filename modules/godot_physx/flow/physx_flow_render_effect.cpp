@@ -643,7 +643,7 @@ void PhysXFlowRenderEffect::_render(int p_callback_type, const RenderData *p_ren
 			// gas: glowing gas isn't the sun. (As the frame holds it: halved on Mobile.)
 			// Each view has its own.
 			// (Taken by the pass before transparent geometry when it draws any flow.)
-			const RID backdrop = (before_transparent || !any_before) ? PhysXLightShaftsEffect::gas_backdrop(rd, size, v) : RID();
+			const RID backdrop = (before_transparent || !any_before) ? PhysXLightShaftsEffect::gas_backdrop(rd, size, v, world) : RID();
 			if (backdrop.is_valid()) {
 				copy_texture(rd, target, backdrop, size, direct ? 1.0f : 1.0f / luminance);
 			}

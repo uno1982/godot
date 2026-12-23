@@ -49,7 +49,7 @@ HashMap<ObjectID, int> PhysXLensDirtEffect::worlds;
 
 namespace {
 
-Ref<PhysXLensDirtEffect> shared_effect;
+HashMap<ObjectID, Ref<PhysXLensDirtEffect>> shared_effects; // per world, under the mutex (gas_backdrop reads it on the render thread)
 
 // Shared by every pass, spliced in at @PARAMS@ (a push constant).
 const char *PARAMS = R"(
@@ -192,24 +192,43 @@ void PhysXLensDirtEffect::detach_world(const ObjectID &p_world) {
 		return;
 	}
 	worlds.erase(p_world);
-	PhysXCompositorEffects::uninstall(p_world, get_shared());
+	Ref<PhysXLensDirtEffect> effect;
+	{
+		MutexLock lock(mutex);
+		Ref<PhysXLensDirtEffect> *e = shared_effects.getptr(p_world);
+		if (e == nullptr) {
+			return;
+		}
+		effect = *e;
+		shared_effects.erase(p_world);
+	}
+	PhysXCompositorEffects::uninstall(p_world, effect);
 }
 
 void PhysXLensDirtEffect::install(World3D *p_world, Camera3D *p_camera) {
 	ERR_FAIL_NULL(p_world);
 	ERR_FAIL_COND(!worlds.has(p_world->get_instance_id()));
-	PhysXCompositorEffects::install(p_world, p_camera, get_shared(), PhysXCompositorEffects::ORDER_LENS_DIRT);
+	PhysXCompositorEffects::install(p_world, p_camera, get_shared(p_world->get_instance_id()), PhysXCompositorEffects::ORDER_LENS_DIRT);
 }
 
-Ref<PhysXLensDirtEffect> PhysXLensDirtEffect::get_shared() {
-	if (shared_effect.is_null()) {
-		shared_effect.instantiate();
+Ref<PhysXLensDirtEffect> PhysXLensDirtEffect::get_shared(const ObjectID &p_world) {
+	MutexLock lock(mutex);
+	Ref<PhysXLensDirtEffect> &effect = shared_effects[p_world];
+	if (effect.is_null()) {
+		effect.instantiate();
+		effect->world = p_world;
 	}
-	return shared_effect;
+	return effect;
 }
 
 void PhysXLensDirtEffect::free_shared() {
-	shared_effect.unref();
+	HashMap<ObjectID, Ref<PhysXLensDirtEffect>> effects;
+	{
+		MutexLock lock(mutex);
+		effects = shared_effects;
+		shared_effects.clear();
+	}
+	effects.clear(); // outside the lock: the last reference frees on the render thread
 }
 
 PhysXLensDirtEffect::PhysXLensDirtEffect() {
@@ -369,14 +388,16 @@ void PhysXLensDirtEffect::_render(int p_callback_type, const RenderData *p_rende
 	Snapshot s;
 	{
 		MutexLock lock(mutex);
-		if (dirts.is_empty()) {
-			return;
-		}
-		s = dirts.begin()->value;
+		// Only this world's: another world's node isn't in this frame. (Each world has its own effect.)
+		bool found = false;
 		for (const KeyValue<ObjectID, Snapshot> &e : dirts) {
-			if (e.value.priority > s.priority) {
+			if (e.value.world == world && (!found || e.value.priority > s.priority)) {
 				s = e.value;
+				found = true;
 			}
+		}
+		if (!found) {
+			return;
 		}
 	}
 	if (p_render_data == nullptr || !s.dirt_texture.is_valid()) {

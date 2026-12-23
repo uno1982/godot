@@ -202,7 +202,7 @@ bool PhysXClothPreviewPlugin::_grab_at(Camera3D *p_camera, const Vector2 &p_scre
 	}
 
 	const float radius = radius_spin->get_value();
-	hand = memnew(MeshInstance3D);
+	MeshInstance3D *hand = memnew(MeshInstance3D);
 	Ref<SphereMesh> sphere;
 	sphere.instantiate();
 	sphere->set_radius(radius);
@@ -230,16 +230,21 @@ bool PhysXClothPreviewPlugin::_grab_at(Camera3D *p_camera, const Vector2 &p_scre
 	}
 	if (held == 0) {
 		hand->queue_free();
-		hand = nullptr;
 		return false;
 	}
+	hand_id = hand->get_instance_id();
 	hand_cloth = best_cloth->get_instance_id();
 	hand_depth = (best_point - p_camera->get_global_position()).dot(-p_camera->get_global_basis().get_column(2));
 	return true;
 }
 
+MeshInstance3D *PhysXClothPreviewPlugin::_hand() const {
+	return ObjectDB::get_instance<MeshInstance3D>(hand_id);
+}
+
 // The hand under the mouse at the depth it was grabbed at, no further than the cloth lets the held part go.
 void PhysXClothPreviewPlugin::_carry(Camera3D *p_camera, const Vector2 &p_screen) {
+	MeshInstance3D *hand = _hand();
 	if (hand == nullptr) {
 		return;
 	}
@@ -257,7 +262,10 @@ void PhysXClothPreviewPlugin::_carry(Camera3D *p_camera, const Vector2 &p_screen
 }
 
 void PhysXClothPreviewPlugin::_let_go() {
+	MeshInstance3D *hand = _hand();
+	hand_id = ObjectID();
 	if (hand == nullptr) {
+		hand_cloth = ObjectID(); // freed with its scene; the cloths hold it by ID too
 		return;
 	}
 	if (PhysXCloth3D *flat = ObjectDB::get_instance<PhysXCloth3D>(hand_cloth)) {
@@ -266,7 +274,6 @@ void PhysXClothPreviewPlugin::_let_go() {
 		skinned->release(hand);
 	}
 	hand->queue_free();
-	hand = nullptr;
 	hand_cloth = ObjectID();
 }
 
@@ -280,13 +287,13 @@ EditorPlugin::AfterGUIInput PhysXClothPreviewPlugin::forward_3d_gui_input(Camera
 			// A click off the cloth selects as usual.
 			return _grab_at(p_camera, mb->get_position()) ? EditorPlugin::AFTER_GUI_INPUT_STOP : EditorPlugin::AFTER_GUI_INPUT_PASS;
 		}
-		if (hand != nullptr) {
+		if (_hand() != nullptr) {
 			_let_go();
 			return EditorPlugin::AFTER_GUI_INPUT_STOP;
 		}
 	}
 	Ref<InputEventMouseMotion> mm = p_event;
-	if (mm.is_valid() && hand != nullptr) {
+	if (mm.is_valid() && _hand() != nullptr) {
 		_carry(p_camera, mm->get_position());
 		return EditorPlugin::AFTER_GUI_INPUT_STOP;
 	}

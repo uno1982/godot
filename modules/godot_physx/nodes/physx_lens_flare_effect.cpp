@@ -31,6 +31,7 @@
 #include "physx_lens_flare_effect.h"
 
 #include "../godot_physx_render_thread.h"
+#include "../godot_physx_shader_parse.h"
 #include "physx_compositor_effects.h"
 
 #include "core/object/callable_mp.h"
@@ -343,7 +344,7 @@ bool PhysXLensFlareEffect::_ensure(RenderingDevice *p_rd) {
 		Ref<RDShaderFile> file;
 		file.instantiate();
 		const String source = String(SHADERS[i]).replace("@PARAMS@", PARAMS);
-		ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(source) != OK, false, vformat("PhysXLensFlare3D: %s shader failed to compile.", PASS_NAMES[i]));
+		ERR_FAIL_COND_V_MSG(physx_parse_shader(file, source) != OK, false, vformat("PhysXLensFlare3D: %s shader failed to compile.", PASS_NAMES[i]));
 		Ref<RDShaderSPIRV> spirv = file->get_spirv();
 		ERR_FAIL_COND_V(spirv.is_null(), false);
 		const bool raster = i == PASS_COMPOSITE;

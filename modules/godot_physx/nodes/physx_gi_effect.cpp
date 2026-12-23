@@ -31,6 +31,7 @@
 #include "physx_gi_effect.h"
 
 #include "../godot_physx_render_thread.h"
+#include "../godot_physx_shader_parse.h"
 #include "physx_compositor_effects.h"
 
 #include "core/object/callable_mp.h"
@@ -2810,7 +2811,7 @@ bool PhysXGIEffect::_ensure(RenderingDevice *p_rd) {
 				defines += "#define MESH_WALK\n";
 			}
 			const String source = String(SHADERS[i]).replace("@WORLD@", WORLD).replace("@COMMON@", defines + COMMON);
-			ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(source) != OK, false, vformat("PhysXGI: %s shader failed to parse.", PASS_NAMES[i]));
+			ERR_FAIL_COND_V_MSG(physx_parse_shader(file, source) != OK, false, vformat("PhysXGI: %s shader failed to parse.", PASS_NAMES[i]));
 			Ref<RDShaderSPIRV> spirv = file->get_spirv();
 			ERR_FAIL_COND_V(spirv.is_null(), false);
 			const String err = spirv->get_stage_compile_error(RD::SHADER_STAGE_COMPUTE);

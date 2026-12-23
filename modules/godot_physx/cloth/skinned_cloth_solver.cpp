@@ -31,6 +31,7 @@
 #include "skinned_cloth_solver.h"
 
 #include "../godot_physx_render_thread.h"
+#include "../godot_physx_shader_parse.h"
 #include "skinned_cloth.glsl.gen.h"
 
 #include "core/math/math_funcs.h"
@@ -107,7 +108,7 @@ void SkinnedClothSolverGPU::rt_compile(Ref<SkinnedClothSolverGPU> p_self) {
 	if (shared_spirv.is_null()) {
 		Ref<RDShaderFile> sf;
 		sf.instantiate();
-		if (sf->parse_versions_from_text(skinned_cloth_shader_glsl) != OK) {
+		if (physx_parse_shader(sf, skinned_cloth_shader_glsl) != OK) {
 			ERR_PRINT("SkinnedClothSolver: the compute shader failed to compile.");
 			return;
 		}

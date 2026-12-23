@@ -30,6 +30,8 @@
 
 #include "flow_scatter_rd.h"
 
+#include "../godot_physx_shader_parse.h"
+
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/rendering_device.h"
@@ -544,7 +546,7 @@ RID compile(RenderingDevice *p_rd, const char *p_source, const char *p_name) {
 	Ref<RDShaderFile> file;
 	file.instantiate();
 	const String source = String(p_source).replace("@PARAMS_BLOCK@", PARAMS_BLOCK).replace("@SPARSE_DECLS@", SPARSE_DECLS).replace("@SPARSE_LOOKUP@", SPARSE_LOOKUP);
-	ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(source) != OK, RID(), vformat("PhysXFlow3D: light scattering %s shader failed to compile.", p_name));
+	ERR_FAIL_COND_V_MSG(physx_parse_shader(file, source) != OK, RID(), vformat("PhysXFlow3D: light scattering %s shader failed to compile.", p_name));
 	Ref<RDShaderSPIRV> spirv = file->get_spirv();
 	ERR_FAIL_COND_V(spirv.is_null(), RID());
 	const String err = spirv->get_stage_compile_error(RD::SHADER_STAGE_COMPUTE);
@@ -719,7 +721,7 @@ bool FlowScatterRD::_ensure_depth(RenderingDevice *p_rd) {
 	ERR_FAIL_COND_V(!depth_pipeline.is_valid(), false);
 	Ref<RDShaderFile> file;
 	file.instantiate();
-	ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(GAS_DEPTH_WRITE_SHADER) != OK, false, "PhysXFlow3D: gas depth write shader failed to compile.");
+	ERR_FAIL_COND_V_MSG(physx_parse_shader(file, GAS_DEPTH_WRITE_SHADER) != OK, false, "PhysXFlow3D: gas depth write shader failed to compile.");
 	depth_write_shader = p_rd->shader_create_from_spirv(file->get_spirv_stages());
 	ERR_FAIL_COND_V(!depth_write_shader.is_valid(), false);
 	depth_failed = false;

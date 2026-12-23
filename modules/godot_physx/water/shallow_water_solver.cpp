@@ -30,6 +30,7 @@
 
 #include "shallow_water_solver.h"
 
+#include "../godot_physx_shader_parse.h"
 #include "flowing_caustics_map.glsl.gen.h"
 #include "flowing_ripple.glsl.gen.h"
 #include "shallow_water.glsl.gen.h"
@@ -61,7 +62,7 @@ void ShallowWaterSolverGPU::rt_compile(Ref<ShallowWaterSolverGPU> p_self) {
 	}
 	Ref<RDShaderFile> sf;
 	sf.instantiate();
-	if (sf->parse_versions_from_text(shallow_water_shader_glsl) != OK) {
+	if (physx_parse_shader(sf, shallow_water_shader_glsl) != OK) {
 		ERR_PRINT("PhysXFlowingWater3D: the solver's shader failed to parse.");
 		return;
 	}
@@ -77,7 +78,7 @@ void ShallowWaterSolverGPU::rt_compile(Ref<ShallowWaterSolverGPU> p_self) {
 
 	Ref<RDShaderFile> rf;
 	rf.instantiate();
-	if (rf->parse_versions_from_text(flowing_ripple_shader_glsl) != OK) {
+	if (physx_parse_shader(rf, flowing_ripple_shader_glsl) != OK) {
 		ERR_PRINT("PhysXFlowingWater3D: the ripples' shader failed to parse.");
 		return;
 	}
@@ -97,7 +98,7 @@ void ShallowWaterSolverGPU::rt_compile(Ref<ShallowWaterSolverGPU> p_self) {
 	}
 	Ref<RDShaderFile> cf;
 	cf.instantiate();
-	if (cf->parse_versions_from_text(flowing_caustics_map_shader_glsl) != OK) {
+	if (physx_parse_shader(cf, flowing_caustics_map_shader_glsl) != OK) {
 		ERR_PRINT("PhysXFlowingWater3D: the caustics' shader failed to parse.");
 		return;
 	}

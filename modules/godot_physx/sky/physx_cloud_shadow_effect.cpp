@@ -31,6 +31,7 @@
 #include "physx_cloud_shadow_effect.h"
 
 #include "../godot_physx_render_thread.h"
+#include "../godot_physx_shader_parse.h"
 
 #include "core/object/callable_mp.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
@@ -168,7 +169,7 @@ bool PhysXCloudShadowEffect::_ensure(RenderingDevice *p_rd) {
 	failed = true;
 	Ref<RDShaderFile> file;
 	file.instantiate();
-	ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(SHADOW_SHADER) != OK, false, "PhysXSkyAtmosphere3D: the cloud shadow shader failed to parse.");
+	ERR_FAIL_COND_V_MSG(physx_parse_shader(file, SHADOW_SHADER) != OK, false, "PhysXSkyAtmosphere3D: the cloud shadow shader failed to parse.");
 	Ref<RDShaderSPIRV> spirv = file->get_spirv();
 	ERR_FAIL_COND_V(spirv.is_null(), false);
 	for (RD::ShaderStage stage : { RD::SHADER_STAGE_VERTEX, RD::SHADER_STAGE_FRAGMENT }) {

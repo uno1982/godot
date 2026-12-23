@@ -31,6 +31,7 @@
 #include "physx_fluid_render_effect.h"
 
 #include "../godot_physx_render_thread.h"
+#include "../godot_physx_shader_parse.h"
 #include "physx_compositor_effects.h"
 
 #include "core/config/engine.h"
@@ -829,7 +830,7 @@ bool PhysXFluidRenderEffect::_ensure(RenderingDevice *p_rd) {
 		Ref<RDShaderFile> file;
 		file.instantiate();
 		const String source = String(SHADERS[i]).replace("@PARAMS@", PARAMS);
-		ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(source) != OK, false, vformat("PhysXParticleFluid3D: screen-space %s shader failed to compile.", PASS_NAMES[i]));
+		ERR_FAIL_COND_V_MSG(physx_parse_shader(file, source) != OK, false, vformat("PhysXParticleFluid3D: screen-space %s shader failed to compile.", PASS_NAMES[i]));
 		Ref<RDShaderSPIRV> spirv = file->get_spirv();
 		ERR_FAIL_COND_V(spirv.is_null(), false);
 		const String err = spirv->get_stage_compile_error(RD::SHADER_STAGE_COMPUTE);
@@ -842,7 +843,7 @@ bool PhysXFluidRenderEffect::_ensure(RenderingDevice *p_rd) {
 	{
 		Ref<RDShaderFile> file;
 		file.instantiate();
-		ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(WRITE_SHADER) != OK, false, "PhysXParticleFluid3D: screen-space write shader failed to compile.");
+		ERR_FAIL_COND_V_MSG(physx_parse_shader(file, WRITE_SHADER) != OK, false, "PhysXParticleFluid3D: screen-space write shader failed to compile.");
 		Ref<RDShaderSPIRV> spirv = file->get_spirv();
 		ERR_FAIL_COND_V(spirv.is_null(), false);
 		for (RD::ShaderStage stage : { RD::SHADER_STAGE_VERTEX, RD::SHADER_STAGE_FRAGMENT }) {

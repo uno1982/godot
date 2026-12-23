@@ -32,6 +32,7 @@
 
 #include "../godot_physx_render_thread.h"
 #include "../godot_physx_server_3d.h"
+#include "../godot_physx_shader_parse.h"
 #include "../objects/godot_physx_body_3d.h"
 #include "../spaces/godot_physx_space_3d.h"
 #include "physx_gi_effect.h"
@@ -257,7 +258,7 @@ void PXTGI3D::_install() {
 								.replace("@VRS_USE@", vrs ? "+ vec4(imageLoad(vrs_buffer, ivec2(0)))" : "");
 		Ref<RDShaderFile> file;
 		file.instantiate();
-		ERR_FAIL_COND_MSG(file->parse_versions_from_text(source) != OK, "PXTGI3D: the hook shader failed to parse.");
+		ERR_FAIL_COND_MSG(physx_parse_shader(file, source) != OK, "PXTGI3D: the hook shader failed to parse.");
 		Ref<RDShaderSPIRV> spirv = file->get_spirv();
 		ERR_FAIL_COND(spirv.is_null());
 		const String err = spirv->get_stage_compile_error(RD::SHADER_STAGE_COMPUTE);

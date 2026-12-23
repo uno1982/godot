@@ -31,6 +31,7 @@
 #include "physx_sky_atmosphere_3d.h"
 
 #include "../godot_physx_render_thread.h"
+#include "../godot_physx_shader_parse.h"
 #include "../nodes/physx_compositor_effects.h"
 #include "physx_aerial_perspective_effect.h"
 #include "physx_cloud_scene_effect.h"
@@ -961,7 +962,7 @@ struct PhysXSkyAtmosphere3D::GPU {
 			const String source = String("#[compute]\n") + COMMON + String(passes[i]).replace("@INTEGRATE@", INTEGRATE);
 			Ref<RDShaderFile> file;
 			file.instantiate();
-			ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(source) != OK, false, vformat("PhysXSkyAtmosphere3D: the %s shader failed to parse.", names[i]));
+			ERR_FAIL_COND_V_MSG(physx_parse_shader(file, source) != OK, false, vformat("PhysXSkyAtmosphere3D: the %s shader failed to parse.", names[i]));
 			Ref<RDShaderSPIRV> spirv = file->get_spirv();
 			ERR_FAIL_COND_V(spirv.is_null(), false);
 			const String err = spirv->get_stage_compile_error(RD::SHADER_STAGE_COMPUTE);
@@ -1095,7 +1096,7 @@ struct PhysXSkyAtmosphere3D::GPU {
 			}
 			Ref<RDShaderFile> file;
 			file.instantiate();
-			ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(source) != OK, false, vformat("PhysXSkyAtmosphere3D: the %s shader failed to parse.", names[i]));
+			ERR_FAIL_COND_V_MSG(physx_parse_shader(file, source) != OK, false, vformat("PhysXSkyAtmosphere3D: the %s shader failed to parse.", names[i]));
 			Ref<RDShaderSPIRV> spirv = file->get_spirv();
 			ERR_FAIL_COND_V(spirv.is_null(), false);
 			const String err = spirv->get_stage_compile_error(RD::SHADER_STAGE_COMPUTE);

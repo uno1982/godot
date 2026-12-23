@@ -54,9 +54,12 @@ class PhysXClothPreviewPlugin : public EditorPlugin {
 	SpinBox *radius_spin = nullptr;
 
 	// The mouse grab: an unsaved helper node (a see-through sphere of the grab radius) the cloth holds on to.
-	MeshInstance3D *hand = nullptr;
+	// By ID: the hand is a child of the edited scene, and goes with it if that scene is closed or reloaded mid-drag.
+	ObjectID hand_id;
 	ObjectID hand_cloth;
 	float hand_depth = 0.0f; // along the camera's view direction
+
+	MeshInstance3D *_hand() const;
 	ObjectID previewed_scene; // the scene open when last checked
 
 	void _simulate_toggled(bool p_on);

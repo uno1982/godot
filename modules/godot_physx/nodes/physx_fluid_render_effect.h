@@ -82,6 +82,7 @@ public:
 		float metallic = 0.0f;
 		Color emission = Color(0, 0, 0);
 		Vector3 center;
+		ObjectID world; // the World3D the fluid is in: drawn only there
 	};
 
 	static void set_fluid(const ObjectID &p_fluid, const Snapshot &p_snapshot);
@@ -91,7 +92,8 @@ public:
 	static void attach_world(World3D *p_world);
 	static void detach_world(const ObjectID &p_world);
 	static void install(World3D *p_world, Camera3D *p_camera);
-	static Ref<PhysXFluidRenderEffect> get_shared();
+	// The effect of world p_world (one per world with screen-space fluids; made by attach_world).
+	static Ref<PhysXFluidRenderEffect> get_shared(const ObjectID &p_world);
 	static void free_shared();
 
 	PhysXFluidRenderEffect();
@@ -102,21 +104,29 @@ private:
 	static HashMap<ObjectID, Snapshot> fluids;
 
 	static HashMap<ObjectID, int> worlds; // fluids in screen-space mode, per world
-	// The quad that shades the surface in each world (see PROXY_SHADER), its
-	// material, and the surface textures it reads (render thread -> main thread).
-	static HashMap<ObjectID, RID> proxies;
-	static Ref<QuadMesh> proxy_mesh;
-	static Ref<ShaderMaterial> proxy_material;
 	// Mono: 2D textures; stereo: 2D arrays with a layer per eye (VIEW_INDEX), read by the LAYERED build of the shader.
 	static Ref<Shader> proxy_shader, proxy_shader_layered;
-	static Ref<Texture2DRD> surf_a_texture, surf_b_texture;
-	static Ref<Texture2DArrayRD> surf_a_layers, surf_b_layers;
-	static bool proxy_layered;
-	static RID published_a, published_b;
-	static uint32_t published_views;
-	static bool textures_hooked, proxies_shown;
-	static uint64_t ready_since; // Engine::get_frames_drawn() when it could first show
-	static void _update_proxy(Camera3D *p_camera);
+	// Each world with screen-space fluids: its effect (which draws that world's fluids only), and the quad that shades
+	// the surface there (see PROXY_SHADER), its material and the surface textures it reads (main thread).
+	struct WorldFluid {
+		Ref<PhysXFluidRenderEffect> effect;
+		RID proxy;
+		Ref<QuadMesh> proxy_mesh;
+		Ref<ShaderMaterial> proxy_material;
+		Ref<Texture2DRD> surf_a_texture, surf_b_texture;
+		Ref<Texture2DArrayRD> surf_a_layers, surf_b_layers;
+		bool proxy_layered = false;
+		bool textures_hooked = false;
+		bool proxy_shown = false;
+		uint64_t ready_since = UINT64_MAX; // Engine::get_frames_drawn() when it could first show
+	};
+	static HashMap<ObjectID, WorldFluid> world_fluids;
+	static void _update_proxy(const ObjectID &p_world, Camera3D *p_camera);
+
+	ObjectID world; // the World3D this one draws
+	// This effect's surface textures, for its world's proxy (render thread -> main thread, under the mutex).
+	RID published_a, published_b;
+	uint32_t published_views = 1;
 
 	// GPU state (render thread only).
 	static constexpr uint32_t PARAMS_FLOATS = 96; // the shaders' Params block, std140

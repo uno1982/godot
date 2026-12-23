@@ -91,6 +91,7 @@ void PhysXLightShafts3D::_publish() {
 	s.occlusion_depth_range = shaft_occlusion_depth_range;
 	s.ray_length = ray_length;
 	s.edge_fade = edge_fade;
+	s.world = attached_world;
 	PhysXLightShaftsEffect::set_shafts(get_instance_id(), s);
 }
 

@@ -60,6 +60,7 @@ public:
 		// Of several instances, the one with the highest priority is drawn: the brightest light's, when a
 		// sun and a moon each carry a set and both are up (twilight).
 		float priority = 0.0f;
+		ObjectID world; // the World3D the node is in: drawn only there
 		Color bloom_color; // tint * scale; black: no bloom
 		float bloom_threshold = 0.0f;
 		float bloom_max_brightness = 0.0f;
@@ -73,6 +74,8 @@ private:
 	static Mutex mutex;
 	static HashMap<ObjectID, Snapshot> shafts; // per node
 	static HashMap<ObjectID, int> worlds; // nodes per world
+
+	ObjectID world; // the World3D this one draws (one effect per world with nodes, see get_shared)
 
 	enum Pass {
 		PASS_PREPARE,
@@ -113,8 +116,9 @@ public:
 	// For PhysXFlowRenderEffect, before it draws its gas in view p_view: a
 	// texture of p_size to copy that view's frame into (the shafts take their
 	// light from the frame without the gas, dimmed by how much the gas covers),
-	// or an invalid RID when there are no shafts to draw.
-	static RID gas_backdrop(RenderingDevice *p_rd, const Size2i &p_size, uint32_t p_view);
+	// or an invalid RID when there are no shafts to draw. p_world: the world being drawn (invalid from an effect the
+	// user added themselves: then the only world with shafts, if there is just one).
+	static RID gas_backdrop(RenderingDevice *p_rd, const Size2i &p_size, uint32_t p_view, const ObjectID &p_world);
 
 	static void set_shafts(const ObjectID &p_node, const Snapshot &p_snapshot);
 	static void remove_shafts(const ObjectID &p_node);
@@ -125,7 +129,8 @@ public:
 	static void detach_world(const ObjectID &p_world);
 	static void install(World3D *p_world, Camera3D *p_camera);
 
-	static Ref<PhysXLightShaftsEffect> get_shared();
+	// The effect of world p_world, made on first use.
+	static Ref<PhysXLightShaftsEffect> get_shared(const ObjectID &p_world);
 	static void free_shared();
 
 	PhysXLightShaftsEffect();

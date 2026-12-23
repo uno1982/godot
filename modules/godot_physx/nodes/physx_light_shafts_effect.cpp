@@ -50,7 +50,7 @@ HashMap<ObjectID, int> PhysXLightShaftsEffect::worlds;
 
 namespace {
 
-Ref<PhysXLightShaftsEffect> shared_effect;
+HashMap<ObjectID, Ref<PhysXLightShaftsEffect>> shared_effects; // per world, under the mutex (gas_backdrop reads it on the render thread)
 
 // Each blur pass takes this many samples toward the sun; three passes, each
 // reaching SAMPLES times further than the last, smear over SAMPLES^3.
@@ -229,15 +229,27 @@ static_assert(sizeof(Push) == 128);
 
 } // namespace
 
-RID PhysXLightShaftsEffect::gas_backdrop(RenderingDevice *p_rd, const Size2i &p_size, uint32_t p_view) {
+RID PhysXLightShaftsEffect::gas_backdrop(RenderingDevice *p_rd, const Size2i &p_size, uint32_t p_view, const ObjectID &p_world) {
+	ERR_FAIL_UNSIGNED_INDEX_V(p_view, MAX_VIEWS, RID());
+	Ref<PhysXLightShaftsEffect> effect;
 	{
 		MutexLock lock(mutex);
-		if (shafts.is_empty()) {
+		if (p_world.is_valid()) {
+			Ref<PhysXLightShaftsEffect> *e = shared_effects.getptr(p_world);
+			if (e != nullptr) {
+				effect = *e;
+			}
+		} else if (shared_effects.size() == 1) {
+			effect = shared_effects.begin()->value;
+		}
+		bool any = false;
+		for (const KeyValue<ObjectID, Snapshot> &e : shafts) {
+			any = any || (effect.is_valid() && e.value.world == effect->world);
+		}
+		if (!any) {
 			return RID();
 		}
 	}
-	ERR_FAIL_UNSIGNED_INDEX_V(p_view, MAX_VIEWS, RID());
-	Ref<PhysXLightShaftsEffect> effect = get_shared();
 	if (effect->backdrop_size != p_size) {
 		for (RID &r : effect->backdrop) {
 			if (r.is_valid()) {
@@ -281,24 +293,43 @@ void PhysXLightShaftsEffect::detach_world(const ObjectID &p_world) {
 		return;
 	}
 	worlds.erase(p_world);
-	PhysXCompositorEffects::uninstall(p_world, get_shared());
+	Ref<PhysXLightShaftsEffect> effect;
+	{
+		MutexLock lock(mutex);
+		Ref<PhysXLightShaftsEffect> *e = shared_effects.getptr(p_world);
+		if (e == nullptr) {
+			return;
+		}
+		effect = *e;
+		shared_effects.erase(p_world);
+	}
+	PhysXCompositorEffects::uninstall(p_world, effect);
 }
 
 void PhysXLightShaftsEffect::install(World3D *p_world, Camera3D *p_camera) {
 	ERR_FAIL_NULL(p_world);
 	ERR_FAIL_COND(!worlds.has(p_world->get_instance_id()));
-	PhysXCompositorEffects::install(p_world, p_camera, get_shared(), PhysXCompositorEffects::ORDER_SHAFTS);
+	PhysXCompositorEffects::install(p_world, p_camera, get_shared(p_world->get_instance_id()), PhysXCompositorEffects::ORDER_SHAFTS);
 }
 
-Ref<PhysXLightShaftsEffect> PhysXLightShaftsEffect::get_shared() {
-	if (shared_effect.is_null()) {
-		shared_effect.instantiate();
+Ref<PhysXLightShaftsEffect> PhysXLightShaftsEffect::get_shared(const ObjectID &p_world) {
+	MutexLock lock(mutex);
+	Ref<PhysXLightShaftsEffect> &effect = shared_effects[p_world];
+	if (effect.is_null()) {
+		effect.instantiate();
+		effect->world = p_world;
 	}
-	return shared_effect;
+	return effect;
 }
 
 void PhysXLightShaftsEffect::free_shared() {
-	shared_effect.unref();
+	HashMap<ObjectID, Ref<PhysXLightShaftsEffect>> effects;
+	{
+		MutexLock lock(mutex);
+		effects = shared_effects;
+		shared_effects.clear();
+	}
+	effects.clear(); // outside the lock: the last reference frees on the render thread
 }
 
 PhysXLightShaftsEffect::PhysXLightShaftsEffect() {
@@ -423,14 +454,16 @@ void PhysXLightShaftsEffect::_render(int p_callback_type, const RenderData *p_re
 	Snapshot s;
 	{
 		MutexLock lock(mutex);
-		if (shafts.is_empty()) {
-			return;
-		}
-		s = shafts.begin()->value;
+		// Only this world's: another world's node isn't in this frame. (Each world has its own effect.)
+		bool found = false;
 		for (const KeyValue<ObjectID, Snapshot> &e : shafts) {
-			if (e.value.priority > s.priority) {
+			if (e.value.world == world && (!found || e.value.priority > s.priority)) {
 				s = e.value;
+				found = true;
 			}
+		}
+		if (!found) {
+			return;
 		}
 	}
 	if (p_render_data == nullptr) {

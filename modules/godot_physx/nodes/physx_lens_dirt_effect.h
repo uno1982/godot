@@ -56,12 +56,15 @@ public:
 		// Of several instances, the one with the highest priority is drawn: the brightest light's, when a
 		// sun and a moon each carry a set and both are up (twilight).
 		float priority = 0.0f;
+		ObjectID world; // the World3D the node is in: drawn only there
 	};
 
 private:
 	static Mutex mutex;
 	static HashMap<ObjectID, Snapshot> dirts; // per node
 	static HashMap<ObjectID, int> worlds; // nodes per world
+
+	ObjectID world; // the World3D this one draws (one effect per world with nodes, see get_shared)
 
 	enum Pass {
 		PASS_PREPARE,
@@ -103,7 +106,8 @@ public:
 	static void detach_world(const ObjectID &p_world);
 	static void install(World3D *p_world, Camera3D *p_camera);
 
-	static Ref<PhysXLensDirtEffect> get_shared();
+	// The effect of world p_world, made on first use.
+	static Ref<PhysXLensDirtEffect> get_shared(const ObjectID &p_world);
 	static void free_shared();
 
 	PhysXLensDirtEffect();

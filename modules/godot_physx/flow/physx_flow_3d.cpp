@@ -214,9 +214,9 @@ void PhysXFlow3D::_start() {
 	sim_time = 0.0;
 	step_count = 0;
 	if (grid != nullptr && get_world_3d().is_valid()) {
-		PhysXFlowRenderEffect::register_flow(this);
-		PhysXFlowRenderEffect::attach_world(get_world_3d().ptr());
 		attached_world = get_world_3d()->get_instance_id();
+		PhysXFlowRenderEffect::register_flow(this, attached_world);
+		PhysXFlowRenderEffect::attach_world(get_world_3d().ptr());
 		PhysXFlowRenderEffect::install(get_world_3d().ptr(), get_viewport() ? get_viewport()->get_camera_3d() : nullptr);
 	}
 }

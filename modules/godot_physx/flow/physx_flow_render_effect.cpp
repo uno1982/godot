@@ -49,15 +49,18 @@
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/storage/render_data.h"
 
-LocalVector<PhysXFlow3D *> PhysXFlowRenderEffect::flows;
+LocalVector<PhysXFlowRenderEffect::RegisteredFlow> PhysXFlowRenderEffect::flows;
 Mutex PhysXFlowRenderEffect::flows_mutex;
 HashMap<ObjectID, int> PhysXFlowRenderEffect::worlds;
 PhysXFlowRenderEffect::SplitFrame PhysXFlowRenderEffect::split;
 
 namespace {
 
-Ref<PhysXFlowRenderEffect> shared_effect;
-Ref<PhysXFlowRenderEffect> shared_effect_before; // before transparent geometry
+// The module's effects, a pair per world with flows: [0] after transparent geometry, [1] before it.
+struct SharedEffects {
+	Ref<PhysXFlowRenderEffect> effects[2];
+};
+HashMap<ObjectID, SharedEffects> shared_effects;
 
 const char *COPY_SHADER = R"(
 #[compute]
@@ -202,17 +205,26 @@ void to_flow(const Projection &p_m, float r_out[16]) {
 
 } // namespace
 
-void PhysXFlowRenderEffect::register_flow(PhysXFlow3D *p_flow) {
+void PhysXFlowRenderEffect::register_flow(PhysXFlow3D *p_flow, const ObjectID &p_world) {
 	MutexLock lock(flows_mutex);
-	if (flows.find(p_flow) < 0) {
-		flows.push_back(p_flow);
+	for (RegisteredFlow &r : flows) {
+		if (r.flow == p_flow) {
+			r.world = p_world;
+			return;
+		}
 	}
+	flows.push_back({ p_flow, p_world });
 }
 
 void PhysXFlowRenderEffect::unregister_flow(PhysXFlow3D *p_flow) {
 	// Waits for a frame drawing it: after this the render thread never touches it.
 	MutexLock lock(flows_mutex);
-	flows.erase(p_flow);
+	for (uint32_t i = 0; i < flows.size(); i++) {
+		if (flows[i].flow == p_flow) {
+			flows.remove_at(i);
+			return;
+		}
+	}
 }
 
 namespace {
@@ -230,15 +242,20 @@ void PhysXFlowRenderEffect::detach_world(const ObjectID &p_world) {
 		return;
 	}
 	worlds.erase(p_world);
-	PhysXCompositorEffects::uninstall(p_world, get_shared());
-	PhysXCompositorEffects::uninstall(p_world, get_shared(true));
+	SharedEffects *pair = shared_effects.getptr(p_world);
+	if (pair != nullptr) {
+		PhysXCompositorEffects::uninstall(p_world, pair->effects[0]);
+		PhysXCompositorEffects::uninstall(p_world, pair->effects[1]);
+		shared_effects.erase(p_world);
+	}
 }
 
 void PhysXFlowRenderEffect::install(World3D *p_world, Camera3D *p_camera) {
 	ERR_FAIL_NULL(p_world);
 	ERR_FAIL_COND(!worlds.has(p_world->get_instance_id()));
-	PhysXCompositorEffects::install(p_world, p_camera, get_shared(), PhysXCompositorEffects::ORDER_FLOW);
-	PhysXCompositorEffects::install(p_world, p_camera, get_shared(true), PhysXCompositorEffects::ORDER_FLOW_BEFORE_TRANSPARENT);
+	const ObjectID id = p_world->get_instance_id();
+	PhysXCompositorEffects::install(p_world, p_camera, get_shared(id), PhysXCompositorEffects::ORDER_FLOW);
+	PhysXCompositorEffects::install(p_world, p_camera, get_shared(id, true), PhysXCompositorEffects::ORDER_FLOW_BEFORE_TRANSPARENT);
 }
 
 Ref<Compositor> PhysXFlowRenderEffect::get_world_compositor(const Ref<World3D> &p_world) {
@@ -249,11 +266,12 @@ void PhysXFlowRenderEffect::_bind_methods() {
 	ClassDB::bind_static_method("PhysXFlowRenderEffect", D_METHOD("get_world_compositor", "world"), &PhysXFlowRenderEffect::get_world_compositor);
 }
 
-Ref<PhysXFlowRenderEffect> PhysXFlowRenderEffect::get_shared(bool p_before_transparent) {
-	Ref<PhysXFlowRenderEffect> &effect = p_before_transparent ? shared_effect_before : shared_effect;
+Ref<PhysXFlowRenderEffect> PhysXFlowRenderEffect::get_shared(const ObjectID &p_world, bool p_before_transparent) {
+	Ref<PhysXFlowRenderEffect> &effect = shared_effects[p_world].effects[p_before_transparent ? 1 : 0];
 	if (effect.is_null()) {
 		effect.instantiate();
 		effect->shared = true;
+		effect->world = p_world;
 		if (p_before_transparent) {
 			effect->_set_before_transparent();
 		}
@@ -262,8 +280,7 @@ Ref<PhysXFlowRenderEffect> PhysXFlowRenderEffect::get_shared(bool p_before_trans
 }
 
 void PhysXFlowRenderEffect::free_shared() {
-	shared_effect.unref();
-	shared_effect_before.unref();
+	shared_effects.clear();
 	godot_physx_run_on_render_thread([]() {
 		free_split(RenderingServer::get_singleton() ? RenderingServer::get_singleton()->get_rendering_device() : nullptr);
 	});
@@ -481,6 +498,17 @@ void PhysXFlowRenderEffect::_render(int p_callback_type, const RenderData *p_ren
 	if (flows.is_empty() || p_render_data == nullptr) {
 		return;
 	}
+	// The module's effects draw their own world's flows: another world's gas isn't there. (One the user added draws
+	// them all.)
+	LocalVector<PhysXFlow3D *> drawn;
+	for (const RegisteredFlow &r : flows) {
+		if (!shared || r.world == world) {
+			drawn.push_back(r.flow);
+		}
+	}
+	if (drawn.is_empty()) {
+		return;
+	}
 	RenderSceneBuffersRD *buffers = Object::cast_to<RenderSceneBuffersRD>(p_render_data->get_render_scene_buffers().ptr());
 	RenderSceneDataRD *scene = Object::cast_to<RenderSceneDataRD>(p_render_data->get_render_scene_data());
 	RenderingDevice *rd = RenderingServer::get_singleton()->get_rendering_device();
@@ -508,7 +536,7 @@ void PhysXFlowRenderEffect::_render(int p_callback_type, const RenderData *p_ren
 	LocalVector<real_t> distance;
 	bool any_before = false;
 	bool any_split = false;
-	for (PhysXFlow3D *flow : flows) {
+	for (PhysXFlow3D *flow : drawn) {
 		const PhysXFlow3D::TransparentSorting sorting = shared ? flow->get_transparent_sorting() : PhysXFlow3D::TRANSPARENT_SORTING_NONE;
 		const bool before = sorting == PhysXFlow3D::TRANSPARENT_SORTING_GAS_DEPTH;
 		any_before = any_before || before;
@@ -662,7 +690,7 @@ void PhysXFlowRenderEffect::_render(int p_callback_type, const RenderData *p_ren
 				rd->free_rid(set);
 			}
 			// The gas's depth where it's all but opaque, for each Split flow (after the opaque depth is kept).
-			for (PhysXFlow3D *flow : flows) {
+			for (PhysXFlow3D *flow : drawn) {
 				if (flow->get_transparent_sorting() == PhysXFlow3D::TRANSPARENT_SORTING_SPLIT) {
 					flow->write_split_depth(this, rd, size, depth, depth_target, inv_view_projection, view_projection, view_eye, v == 0);
 				}

@@ -59,7 +59,11 @@ class RenderData;
 class PhysXFlowRenderEffect : public CompositorEffect {
 	GDCLASS(PhysXFlowRenderEffect, CompositorEffect);
 
-	static LocalVector<PhysXFlow3D *> flows;
+	struct RegisteredFlow {
+		PhysXFlow3D *flow = nullptr;
+		ObjectID world; // the World3D it's in: the module's effects draw only their own world's flows
+	};
+	static LocalVector<RegisteredFlow> flows;
 	// Registered on the main thread, drawn on the render thread: held while a frame draws them.
 	static Mutex flows_mutex;
 
@@ -110,6 +114,7 @@ class PhysXFlowRenderEffect : public CompositorEffect {
 	// One of the module's two (get_shared): they split the flows between them. One the user added to their own
 	// compositor runs alone (the module's then stay out) and draws them all, after transparent geometry.
 	bool shared = false;
+	ObjectID world; // the World3D a module effect draws (each world with flows has its own pair)
 	void _set_before_transparent();
 
 	void _render(int p_callback_type, const RenderData *p_render_data);
@@ -124,7 +129,7 @@ public:
 	// Adds point / spot light scattering in a flow's gas onto p_color.
 	FlowScatterRD &get_scatter() { return scatter; }
 
-	static void register_flow(PhysXFlow3D *p_flow);
+	static void register_flow(PhysXFlow3D *p_flow, const ObjectID &p_world);
 	static void unregister_flow(PhysXFlow3D *p_flow);
 
 	// A world gained / lost a flow (counted); install keeps the effect
@@ -138,7 +143,7 @@ public:
 	// The effects every PhysXFlow3D installs (two are enough: they draw them
 	// all): the one after transparent geometry, or with p_before_transparent the
 	// one before it.
-	static Ref<PhysXFlowRenderEffect> get_shared(bool p_before_transparent = false);
+	static Ref<PhysXFlowRenderEffect> get_shared(const ObjectID &p_world, bool p_before_transparent = false);
 	static void free_shared();
 	// Frees the Split textures (render thread).
 	static void free_split(RenderingDevice *p_rd);

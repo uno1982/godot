@@ -52,23 +52,13 @@
 Mutex PhysXGroomRenderEffect::mutex;
 HashMap<ObjectID, PhysXGroomRenderEffect::Groom> PhysXGroomRenderEffect::grooms;
 HashMap<ObjectID, int> PhysXGroomRenderEffect::worlds;
-HashMap<ObjectID, RID> PhysXGroomRenderEffect::proxies[LAYERS];
-Ref<QuadMesh> PhysXGroomRenderEffect::proxy_meshes[LAYERS];
-Ref<ShaderMaterial> PhysXGroomRenderEffect::proxy_materials[LAYERS];
 Ref<Shader> PhysXGroomRenderEffect::proxy_shader;
 Ref<Shader> PhysXGroomRenderEffect::proxy_shader_layered;
-Ref<Texture2DRD> PhysXGroomRenderEffect::hair_textures[TEXTURES];
-Ref<Texture2DArrayRD> PhysXGroomRenderEffect::hair_layers[TEXTURES];
-RID PhysXGroomRenderEffect::published[TEXTURES];
-uint32_t PhysXGroomRenderEffect::published_views = 1;
-bool PhysXGroomRenderEffect::proxy_layered = false;
-bool PhysXGroomRenderEffect::textures_hooked = false;
-bool PhysXGroomRenderEffect::proxies_shown = false;
-uint64_t PhysXGroomRenderEffect::ready_since = UINT64_MAX;
+HashMap<ObjectID, PhysXGroomRenderEffect::WorldHair> PhysXGroomRenderEffect::world_hair;
 
 namespace {
 
-Ref<PhysXGroomRenderEffect> shared_effect;
+const char *HAIR_TEXTURE_NAMES[] = { "hair_a", "hair_b", "hair_c", "hair_a2", "hair_c2", "hair_d", "hair_d2" };
 
 constexpr uint32_t PARAMS_FLOATS = 100;
 
@@ -507,9 +497,10 @@ void PhysXGroomRenderEffect::set_points(const ObjectID &p_groom, uint64_t p_vers
 	groom.points = p_points;
 }
 
-void PhysXGroomRenderEffect::set_state(const ObjectID &p_groom, const Transform3D &p_transform, float p_strand_fraction, float p_width_scale, const Look &p_look, const RID &p_sim_points, int p_sim_width) {
+void PhysXGroomRenderEffect::set_state(const ObjectID &p_groom, const ObjectID &p_world, const Transform3D &p_transform, float p_strand_fraction, float p_width_scale, const Look &p_look, const RID &p_sim_points, int p_sim_width) {
 	MutexLock lock(mutex);
 	Groom &groom = grooms[p_groom];
+	groom.world = p_world;
 	groom.transform = p_transform;
 	groom.strand_fraction = p_strand_fraction;
 	groom.width_scale = p_width_scale;
@@ -525,7 +516,8 @@ void PhysXGroomRenderEffect::remove_groom(const ObjectID &p_groom) {
 
 void PhysXGroomRenderEffect::attach_world(World3D *p_world) {
 	ERR_FAIL_NULL(p_world);
-	if (worlds[p_world->get_instance_id()]++ > 0) {
+	const ObjectID id = p_world->get_instance_id();
+	if (worlds[id]++ > 0) {
 		return;
 	}
 	if (proxy_shader.is_null()) {
@@ -533,38 +525,36 @@ void PhysXGroomRenderEffect::attach_world(World3D *p_world) {
 		proxy_shader->set_code(String(PROXY_SHADER_HEAD) + GROOM_SHADING_COMMON + String(PROXY_SHADER_BODY).replace("@LAYERED@", "") + GROOM_SHADING_LIGHT);
 		proxy_shader_layered.instantiate();
 		proxy_shader_layered->set_code(String(PROXY_SHADER_HEAD) + GROOM_SHADING_COMMON + String(PROXY_SHADER_BODY).replace("@LAYERED@", "#define LAYERED") + GROOM_SHADING_LIGHT);
-		proxy_layered = false;
-		const char *names[TEXTURES] = { "hair_a", "hair_b", "hair_c", "hair_a2", "hair_c2", "hair_d", "hair_d2" };
-		for (int i = 0; i < TEXTURES; i++) {
-			hair_textures[i].instantiate();
-			hair_layers[i].instantiate();
-		}
-		for (int l = 0; l < LAYERS; l++) {
-			proxy_materials[l].instantiate();
-			proxy_materials[l]->set_shader(proxy_shader);
-			for (int i = 0; i < TEXTURES; i++) {
-				proxy_materials[l]->set_shader_parameter(names[i], hair_textures[i]);
-			}
-			proxy_materials[l]->set_shader_parameter("layer", l);
-			// Each groom's strength is in its self-shadowing already (the raster pass).
-			proxy_materials[l]->set_shader_parameter("self_shadow", 1.0f);
-			// First among transparent geometry, the strand behind before the one in front.
-			proxy_materials[l]->set_render_priority(l == 1 ? Material::RENDER_PRIORITY_MIN : Material::RENDER_PRIORITY_MIN + 1);
-			proxy_meshes[l].instantiate();
-			proxy_meshes[l]->set_size(Size2(2, 2));
-			proxy_meshes[l]->set_material(proxy_materials[l]);
-		}
+	}
+	WorldHair &w = world_hair[id];
+	w.effect.instantiate();
+	w.effect->world = id;
+	for (int i = 0; i < TEXTURES; i++) {
+		w.hair_textures[i].instantiate();
+		w.hair_layers[i].instantiate();
 	}
 	RenderingServer *rs = RenderingServer::get_singleton();
 	for (int l = 0; l < LAYERS; l++) {
-		const RID instance = rs->instance_create2(proxy_meshes[l]->get_rid(), p_world->get_scenario());
+		w.proxy_materials[l].instantiate();
+		w.proxy_materials[l]->set_shader(proxy_shader);
+		for (int i = 0; i < TEXTURES; i++) {
+			w.proxy_materials[l]->set_shader_parameter(HAIR_TEXTURE_NAMES[i], w.hair_textures[i]);
+		}
+		w.proxy_materials[l]->set_shader_parameter("layer", l);
+		// Each groom's strength is in its self-shadowing already (the raster pass).
+		w.proxy_materials[l]->set_shader_parameter("self_shadow", 1.0f);
+		// First among transparent geometry, the strand behind before the one in front.
+		w.proxy_materials[l]->set_render_priority(l == 1 ? Material::RENDER_PRIORITY_MIN : Material::RENDER_PRIORITY_MIN + 1);
+		w.proxy_meshes[l].instantiate();
+		w.proxy_meshes[l]->set_size(Size2(2, 2));
+		w.proxy_meshes[l]->set_material(w.proxy_materials[l]);
+		const RID instance = rs->instance_create2(w.proxy_meshes[l]->get_rid(), p_world->get_scenario());
 		rs->instance_set_custom_aabb(instance, AABB(Vector3(-1e6, -1e6, -1e6), Vector3(2e6, 2e6, 2e6)));
 		rs->instance_geometry_set_cast_shadows_setting(instance, RSE::SHADOW_CASTING_SETTING_OFF);
 		rs->instance_set_ignore_culling(instance, true);
-		// Hidden until its textures are hooked up (see _update_proxy). A world joining after that (the hair hidden and
-		// shown again) shows it as the others are: _update_proxy only shows or hides them when that changes.
-		rs->instance_set_visible(instance, proxies_shown);
-		proxies[l][p_world->get_instance_id()] = instance;
+		// Hidden until its textures are hooked up (see _update_proxy).
+		rs->instance_set_visible(instance, false);
+		w.proxies[l] = instance;
 	}
 }
 
@@ -574,24 +564,28 @@ void PhysXGroomRenderEffect::detach_world(const ObjectID &p_world) {
 		return;
 	}
 	worlds.erase(p_world);
-	PhysXCompositorEffects::uninstall(p_world, get_shared());
-	for (int l = 0; l < LAYERS; l++) {
-		if (proxies[l].has(p_world)) {
-			RenderingServer::get_singleton()->free_rid(proxies[l][p_world]);
-			proxies[l].erase(p_world);
-		}
+	WorldHair *w = world_hair.getptr(p_world);
+	if (w == nullptr) {
+		return;
 	}
+	PhysXCompositorEffects::uninstall(p_world, w->effect);
+	for (int l = 0; l < LAYERS; l++) {
+		RenderingServer::get_singleton()->free_rid(w->proxies[l]);
+	}
+	world_hair.erase(p_world);
 }
 
 void PhysXGroomRenderEffect::install(World3D *p_world, Camera3D *p_camera) {
 	ERR_FAIL_NULL(p_world);
-	ERR_FAIL_COND(!worlds.has(p_world->get_instance_id()));
-	PhysXCompositorEffects::install(p_world, p_camera, get_shared(), PhysXCompositorEffects::ORDER_GROOM);
-	_update_proxy(p_camera);
+	const ObjectID id = p_world->get_instance_id();
+	ERR_FAIL_COND(!worlds.has(id));
+	PhysXCompositorEffects::install(p_world, p_camera, get_shared(id), PhysXCompositorEffects::ORDER_GROOM);
+	_update_proxy(id);
 }
 
-void PhysXGroomRenderEffect::_update_proxy(Camera3D *p_camera) {
-	if (proxy_shader.is_null()) {
+void PhysXGroomRenderEffect::_update_proxy(const ObjectID &p_world) {
+	WorldHair *w = world_hair.getptr(p_world);
+	if (w == nullptr) {
 		return;
 	}
 	RID textures[TEXTURES];
@@ -600,84 +594,70 @@ void PhysXGroomRenderEffect::_update_proxy(Camera3D *p_camera) {
 	{
 		MutexLock lock(mutex);
 		for (int i = 0; i < TEXTURES; i++) {
-			textures[i] = published[i];
+			textures[i] = w->effect->published[i];
 		}
-		views = published_views;
-		found = !grooms.is_empty();
+		views = w->effect->published_views;
+		for (const KeyValue<ObjectID, Groom> &kv : grooms) {
+			found = found || kv.value.world == p_world;
+		}
 	}
 	// Mono or stereo targets: the matching build of the shader, reading the matching texture type.
-	const char *names[TEXTURES] = { "hair_a", "hair_b", "hair_c", "hair_a2", "hair_c2", "hair_d", "hair_d2" };
 	const bool layered = views > 1;
-	if (layered != proxy_layered) {
-		proxy_layered = layered;
-		textures_hooked = false;
+	if (layered != w->proxy_layered) {
+		w->proxy_layered = layered;
+		w->textures_hooked = false;
 		for (int l = 0; l < LAYERS; l++) {
-			proxy_materials[l]->set_shader(layered ? proxy_shader_layered : proxy_shader);
+			w->proxy_materials[l]->set_shader(layered ? proxy_shader_layered : proxy_shader);
 			for (int i = 0; i < TEXTURES; i++) {
-				proxy_materials[l]->set_shader_parameter(names[i], layered ? Ref<Texture>(hair_layers[i]) : Ref<Texture>(hair_textures[i]));
+				w->proxy_materials[l]->set_shader_parameter(HAIR_TEXTURE_NAMES[i], layered ? Ref<Texture>(w->hair_layers[i]) : Ref<Texture>(w->hair_textures[i]));
 			}
 		}
 	}
 	bool hooked = true;
 	for (int i = 0; i < TEXTURES; i++) {
 		if (layered) {
-			if (textures[i].is_valid() && hair_layers[i]->get_texture_rd_rid() != textures[i]) {
-				hair_layers[i]->set_texture_rd_rid(textures[i]);
+			if (textures[i].is_valid() && w->hair_layers[i]->get_texture_rd_rid() != textures[i]) {
+				w->hair_layers[i]->set_texture_rd_rid(textures[i]);
 			}
-			hooked = hooked && hair_layers[i]->get_texture_rd_rid().is_valid();
+			hooked = hooked && w->hair_layers[i]->get_texture_rd_rid().is_valid();
 		} else {
-			if (textures[i].is_valid() && hair_textures[i]->get_texture_rd_rid() != textures[i]) {
-				hair_textures[i]->set_texture_rd_rid(textures[i]);
+			if (textures[i].is_valid() && w->hair_textures[i]->get_texture_rd_rid() != textures[i]) {
+				w->hair_textures[i]->set_texture_rd_rid(textures[i]);
 			}
-			hooked = hooked && hair_textures[i]->get_texture_rd_rid().is_valid();
+			hooked = hooked && w->hair_textures[i]->get_texture_rd_rid().is_valid();
 		}
 	}
-	textures_hooked = textures_hooked || hooked;
+	w->textures_hooked = w->textures_hooked || hooked;
 	// Shown two frames after the textures are hooked up (the hookup lands on the render thread a frame later).
 	const uint64_t now = Engine::get_singleton()->get_frames_drawn();
-	if (!(textures_hooked && found)) {
-		ready_since = UINT64_MAX;
-	} else if (ready_since == UINT64_MAX) {
-		ready_since = now;
+	if (!(w->textures_hooked && found)) {
+		w->ready_since = UINT64_MAX;
+	} else if (w->ready_since == UINT64_MAX) {
+		w->ready_since = now;
 	}
-	const bool show = ready_since != UINT64_MAX && now >= ready_since + 2;
-	if (show != proxies_shown) {
-		proxies_shown = show;
+	const bool show = w->ready_since != UINT64_MAX && now >= w->ready_since + 2;
+	if (show != w->proxies_shown) {
+		w->proxies_shown = show;
 		for (int l = 0; l < LAYERS; l++) {
-			for (const KeyValue<ObjectID, RID> &kv : proxies[l]) {
-				RenderingServer::get_singleton()->instance_set_visible(kv.value, show);
-			}
+			RenderingServer::get_singleton()->instance_set_visible(w->proxies[l], show);
 		}
 	}
 }
 
-Ref<PhysXGroomRenderEffect> PhysXGroomRenderEffect::get_shared() {
-	if (shared_effect.is_null()) {
-		shared_effect.instantiate();
-	}
-	return shared_effect;
+Ref<PhysXGroomRenderEffect> PhysXGroomRenderEffect::get_shared(const ObjectID &p_world) {
+	WorldHair *w = world_hair.getptr(p_world);
+	return w != nullptr ? w->effect : Ref<PhysXGroomRenderEffect>();
 }
 
 void PhysXGroomRenderEffect::free_shared() {
-	for (int l = 0; l < LAYERS; l++) {
-		for (const KeyValue<ObjectID, RID> &kv : proxies[l]) {
-			RenderingServer::get_singleton()->free_rid(kv.value);
+	for (const KeyValue<ObjectID, WorldHair> &kv : world_hair) {
+		for (int l = 0; l < LAYERS; l++) {
+			RenderingServer::get_singleton()->free_rid(kv.value.proxies[l]);
 		}
-		proxies[l].clear();
-		proxy_meshes[l].unref();
-		proxy_materials[l].unref();
 	}
+	world_hair.clear();
 	proxy_shader.unref();
 	proxy_shader_layered.unref();
-	for (int i = 0; i < TEXTURES; i++) {
-		hair_textures[i].unref();
-		hair_layers[i].unref();
-	}
-	proxy_layered = false;
-	textures_hooked = false;
-	proxies_shown = false;
-	ready_since = UINT64_MAX;
-	shared_effect.unref();
 }
 
 PhysXGroomRenderEffect::PhysXGroomRenderEffect() {
@@ -906,7 +886,7 @@ void PhysXGroomRenderEffect::_render(int p_callback_type, const RenderData *p_re
 	{
 		MutexLock lock(mutex);
 		for (const KeyValue<ObjectID, Groom> &kv : grooms) {
-			if (kv.value.points.is_empty()) {
+			if (kv.value.points.is_empty() || kv.value.world != world) { // another world's isn't in this frame
 				continue;
 			}
 			Draw draw;

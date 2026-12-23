@@ -1963,6 +1963,7 @@ void PhysXParticleFluid3D::_screen_space_publish(const float *p_transforms, int 
 	s.fade_thickness = MAX(radius * 3.0f, 0.0001f);
 	s.resolution_divisor = screen_space_resolution == SCREEN_SPACE_RESOLUTION_FULL ? 1 : (screen_space_resolution == SCREEN_SPACE_RESOLUTION_HALF ? 2 : 4);
 	s.center = get_global_position();
+	s.world = screen_space_world;
 	PhysXFluidRenderEffect::set_fluid(get_instance_id(), s);
 }
 

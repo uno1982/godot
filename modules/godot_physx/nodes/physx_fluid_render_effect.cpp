@@ -52,26 +52,11 @@
 Mutex PhysXFluidRenderEffect::mutex;
 HashMap<ObjectID, PhysXFluidRenderEffect::Snapshot> PhysXFluidRenderEffect::fluids;
 HashMap<ObjectID, int> PhysXFluidRenderEffect::worlds;
-HashMap<ObjectID, RID> PhysXFluidRenderEffect::proxies;
-Ref<QuadMesh> PhysXFluidRenderEffect::proxy_mesh;
-Ref<ShaderMaterial> PhysXFluidRenderEffect::proxy_material;
 Ref<Shader> PhysXFluidRenderEffect::proxy_shader;
 Ref<Shader> PhysXFluidRenderEffect::proxy_shader_layered;
-Ref<Texture2DRD> PhysXFluidRenderEffect::surf_a_texture;
-Ref<Texture2DRD> PhysXFluidRenderEffect::surf_b_texture;
-Ref<Texture2DArrayRD> PhysXFluidRenderEffect::surf_a_layers;
-Ref<Texture2DArrayRD> PhysXFluidRenderEffect::surf_b_layers;
-bool PhysXFluidRenderEffect::proxy_layered = false;
-RID PhysXFluidRenderEffect::published_a;
-RID PhysXFluidRenderEffect::published_b;
-uint32_t PhysXFluidRenderEffect::published_views = 1;
-bool PhysXFluidRenderEffect::textures_hooked = false;
-bool PhysXFluidRenderEffect::proxies_shown = false;
-uint64_t PhysXFluidRenderEffect::ready_since = UINT64_MAX;
+HashMap<ObjectID, PhysXFluidRenderEffect::WorldFluid> PhysXFluidRenderEffect::world_fluids;
 
 namespace {
-
-Ref<PhysXFluidRenderEffect> shared_effect;
 
 enum Pass {
 	PASS_CLEAR,
@@ -631,37 +616,39 @@ void PhysXFluidRenderEffect::remove_fluid(const ObjectID &p_fluid) {
 
 void PhysXFluidRenderEffect::attach_world(World3D *p_world) {
 	ERR_FAIL_NULL(p_world);
-	if (worlds[p_world->get_instance_id()]++ > 0) {
+	const ObjectID id = p_world->get_instance_id();
+	if (worlds[id]++ > 0) {
 		return;
 	}
-	if (proxy_material.is_null()) {
+	if (proxy_shader.is_null()) {
 		proxy_shader.instantiate();
 		proxy_shader->set_code(String(PROXY_SHADER).replace("@LAYERED@", ""));
 		proxy_shader_layered.instantiate();
 		proxy_shader_layered->set_code(String(PROXY_SHADER).replace("@LAYERED@", "#define LAYERED"));
-		surf_a_texture.instantiate();
-		surf_b_texture.instantiate();
-		surf_a_layers.instantiate();
-		surf_b_layers.instantiate();
-		proxy_layered = false;
-		proxy_material.instantiate();
-		proxy_material->set_shader(proxy_shader);
-		proxy_material->set_shader_parameter("surf_a", surf_a_texture);
-		proxy_material->set_shader_parameter("surf_b", surf_b_texture);
-		proxy_material->set_render_priority(Material::RENDER_PRIORITY_MIN); // first among transparent geometry
-		proxy_mesh.instantiate();
-		proxy_mesh->set_size(Size2(2, 2));
-		proxy_mesh->set_material(proxy_material);
 	}
+	WorldFluid &w = world_fluids[id];
+	w.effect.instantiate();
+	w.effect->world = id;
+	w.surf_a_texture.instantiate();
+	w.surf_b_texture.instantiate();
+	w.surf_a_layers.instantiate();
+	w.surf_b_layers.instantiate();
+	w.proxy_material.instantiate();
+	w.proxy_material->set_shader(proxy_shader);
+	w.proxy_material->set_shader_parameter("surf_a", w.surf_a_texture);
+	w.proxy_material->set_shader_parameter("surf_b", w.surf_b_texture);
+	w.proxy_material->set_render_priority(Material::RENDER_PRIORITY_MIN); // first among transparent geometry
+	w.proxy_mesh.instantiate();
+	w.proxy_mesh->set_size(Size2(2, 2));
+	w.proxy_mesh->set_material(w.proxy_material);
 	RenderingServer *rs = RenderingServer::get_singleton();
-	const RID instance = rs->instance_create2(proxy_mesh->get_rid(), p_world->get_scenario());
-	rs->instance_set_custom_aabb(instance, AABB(Vector3(-1e6, -1e6, -1e6), Vector3(2e6, 2e6, 2e6)));
-	rs->instance_geometry_set_cast_shadows_setting(instance, RSE::SHADOW_CASTING_SETTING_OFF);
-	rs->instance_set_ignore_culling(instance, true);
+	w.proxy = rs->instance_create2(w.proxy_mesh->get_rid(), p_world->get_scenario());
+	rs->instance_set_custom_aabb(w.proxy, AABB(Vector3(-1e6, -1e6, -1e6), Vector3(2e6, 2e6, 2e6)));
+	rs->instance_geometry_set_cast_shadows_setting(w.proxy, RSE::SHADOW_CASTING_SETTING_OFF);
+	rs->instance_set_ignore_culling(w.proxy, true);
 	// Hidden until its textures are hooked up (see _update_proxy): until then
 	// they read as Godot's placeholder, a checkerboard over the whole screen.
-	rs->instance_set_visible(instance, false);
-	proxies[p_world->get_instance_id()] = instance;
+	rs->instance_set_visible(w.proxy, false);
 }
 
 void PhysXFluidRenderEffect::detach_world(const ObjectID &p_world) {
@@ -670,22 +657,26 @@ void PhysXFluidRenderEffect::detach_world(const ObjectID &p_world) {
 		return;
 	}
 	worlds.erase(p_world);
-	PhysXCompositorEffects::uninstall(p_world, get_shared());
-	if (proxies.has(p_world)) {
-		RenderingServer::get_singleton()->free_rid(proxies[p_world]);
-		proxies.erase(p_world);
+	WorldFluid *w = world_fluids.getptr(p_world);
+	if (w == nullptr) {
+		return;
 	}
+	PhysXCompositorEffects::uninstall(p_world, w->effect);
+	RenderingServer::get_singleton()->free_rid(w->proxy);
+	world_fluids.erase(p_world);
 }
 
 void PhysXFluidRenderEffect::install(World3D *p_world, Camera3D *p_camera) {
 	ERR_FAIL_NULL(p_world);
-	ERR_FAIL_COND(!worlds.has(p_world->get_instance_id()));
-	PhysXCompositorEffects::install(p_world, p_camera, get_shared(), PhysXCompositorEffects::ORDER_FLUID);
-	_update_proxy(p_camera);
+	const ObjectID id = p_world->get_instance_id();
+	ERR_FAIL_COND(!worlds.has(id));
+	PhysXCompositorEffects::install(p_world, p_camera, get_shared(id), PhysXCompositorEffects::ORDER_FLUID);
+	_update_proxy(id, p_camera);
 }
 
-void PhysXFluidRenderEffect::_update_proxy(Camera3D *p_camera) {
-	if (proxy_material.is_null()) {
+void PhysXFluidRenderEffect::_update_proxy(const ObjectID &p_world, Camera3D *p_camera) {
+	WorldFluid *w = world_fluids.getptr(p_world);
+	if (w == nullptr) {
 		return;
 	}
 	RID a, b;
@@ -695,13 +686,16 @@ void PhysXFluidRenderEffect::_update_proxy(Camera3D *p_camera) {
 	bool anything = false; // a fluid with particles or foam to draw
 	{
 		MutexLock lock(mutex);
-		a = published_a;
-		b = published_b;
-		published_layers = published_views;
-		// The look of the fluid nearest the camera.
+		a = w->effect->published_a;
+		b = w->effect->published_b;
+		published_layers = w->effect->published_views;
+		// The look of this world's fluid nearest the camera.
 		const Vector3 eye = p_camera != nullptr ? p_camera->get_global_position() : Vector3();
 		real_t best = 1e30;
 		for (const KeyValue<ObjectID, Snapshot> &kv : fluids) {
+			if (kv.value.world != p_world) {
+				continue;
+			}
 			anything = anything || !kv.value.points.is_empty() || !kv.value.foam.is_empty();
 			const real_t d = eye.distance_squared_to(kv.value.center);
 			if (d < best) {
@@ -713,89 +707,75 @@ void PhysXFluidRenderEffect::_update_proxy(Camera3D *p_camera) {
 	}
 	// Mono or stereo targets: the matching build of the shader, reading the matching texture type.
 	const bool layered = published_layers > 1;
-	if (layered != proxy_layered) {
-		proxy_layered = layered;
-		textures_hooked = false;
-		proxy_material->set_shader(layered ? proxy_shader_layered : proxy_shader);
-		proxy_material->set_shader_parameter("surf_a", layered ? Ref<Texture>(surf_a_layers) : Ref<Texture>(surf_a_texture));
-		proxy_material->set_shader_parameter("surf_b", layered ? Ref<Texture>(surf_b_layers) : Ref<Texture>(surf_b_texture));
+	if (layered != w->proxy_layered) {
+		w->proxy_layered = layered;
+		w->textures_hooked = false;
+		w->proxy_material->set_shader(layered ? proxy_shader_layered : proxy_shader);
+		w->proxy_material->set_shader_parameter("surf_a", layered ? Ref<Texture>(w->surf_a_layers) : Ref<Texture>(w->surf_a_texture));
+		w->proxy_material->set_shader_parameter("surf_b", layered ? Ref<Texture>(w->surf_b_layers) : Ref<Texture>(w->surf_b_texture));
 	}
 	if (layered) {
-		if (a.is_valid() && surf_a_layers->get_texture_rd_rid() != a) {
-			surf_a_layers->set_texture_rd_rid(a);
+		if (a.is_valid() && w->surf_a_layers->get_texture_rd_rid() != a) {
+			w->surf_a_layers->set_texture_rd_rid(a);
 		}
-		if (b.is_valid() && surf_b_layers->get_texture_rd_rid() != b) {
-			surf_b_layers->set_texture_rd_rid(b);
+		if (b.is_valid() && w->surf_b_layers->get_texture_rd_rid() != b) {
+			w->surf_b_layers->set_texture_rd_rid(b);
 		}
 	} else {
-		if (a.is_valid() && surf_a_texture->get_texture_rd_rid() != a) {
-			surf_a_texture->set_texture_rd_rid(a);
+		if (a.is_valid() && w->surf_a_texture->get_texture_rd_rid() != a) {
+			w->surf_a_texture->set_texture_rd_rid(a);
 		}
-		if (b.is_valid() && surf_b_texture->get_texture_rd_rid() != b) {
-			surf_b_texture->set_texture_rd_rid(b);
+		if (b.is_valid() && w->surf_b_texture->get_texture_rd_rid() != b) {
+			w->surf_b_texture->set_texture_rd_rid(b);
 		}
 	}
 	// Shown once both textures point at the effect's own (the hookup lands on
 	// the render thread, a frame later) -- and they stay hooked up across a
 	// resize, the old textures outliving the switch -- while there's anything
 	// to draw (no stale surface after the fluids clear).
-	const bool hooked = layered ? (surf_a_layers->get_texture_rd_rid().is_valid() && surf_b_layers->get_texture_rd_rid().is_valid()) : (surf_a_texture->get_texture_rd_rid().is_valid() && surf_b_texture->get_texture_rd_rid().is_valid());
+	const bool hooked = layered ? (w->surf_a_layers->get_texture_rd_rid().is_valid() && w->surf_b_layers->get_texture_rd_rid().is_valid()) : (w->surf_a_texture->get_texture_rd_rid().is_valid() && w->surf_b_texture->get_texture_rd_rid().is_valid());
 	if (hooked) {
-		textures_hooked = true;
+		w->textures_hooked = true;
 	}
 	// ...and two frames on from that, by which time everything the material
 	// reads (the screen copy among them) has been drawn once.
 	const uint64_t now = Engine::get_singleton()->get_frames_drawn();
-	if (!(textures_hooked && anything)) {
-		ready_since = UINT64_MAX;
-	} else if (ready_since == UINT64_MAX) {
-		ready_since = now;
+	if (!(w->textures_hooked && anything)) {
+		w->ready_since = UINT64_MAX;
+	} else if (w->ready_since == UINT64_MAX) {
+		w->ready_since = now;
 	}
-	const bool show = ready_since != UINT64_MAX && now >= ready_since + 2;
-	if (show != proxies_shown) {
-		proxies_shown = show;
-		for (const KeyValue<ObjectID, RID> &kv : proxies) {
-			RenderingServer::get_singleton()->instance_set_visible(kv.value, show);
-		}
+	const bool show = w->ready_since != UINT64_MAX && now >= w->ready_since + 2;
+	if (show != w->proxy_shown) {
+		w->proxy_shown = show;
+		RenderingServer::get_singleton()->instance_set_visible(w->proxy, show);
 	}
 	if (!found) {
 		return;
 	}
-	proxy_material->set_shader_parameter("absorption", Vector3(look.absorption.r, look.absorption.g, look.absorption.b));
+	Ref<ShaderMaterial> m = w->proxy_material;
+	m->set_shader_parameter("absorption", Vector3(look.absorption.r, look.absorption.g, look.absorption.b));
 	// As Vector4, not Color: a Color would be converted to linear again.
-	proxy_material->set_shader_parameter("body", Vector4(look.surface.r, look.surface.g, look.surface.b, look.surface.a));
-	proxy_material->set_shader_parameter("refraction", look.refraction);
-	proxy_material->set_shader_parameter("surface_roughness", look.roughness);
-	proxy_material->set_shader_parameter("surface_metallic", look.metallic);
-	proxy_material->set_shader_parameter("emission_color", Vector3(look.emission.r, look.emission.g, look.emission.b));
-	proxy_material->set_shader_parameter("foam_color", Vector4(look.foam_color.r, look.foam_color.g, look.foam_color.b, look.foam_color.a));
+	m->set_shader_parameter("body", Vector4(look.surface.r, look.surface.g, look.surface.b, look.surface.a));
+	m->set_shader_parameter("refraction", look.refraction);
+	m->set_shader_parameter("surface_roughness", look.roughness);
+	m->set_shader_parameter("surface_metallic", look.metallic);
+	m->set_shader_parameter("emission_color", Vector3(look.emission.r, look.emission.g, look.emission.b));
+	m->set_shader_parameter("foam_color", Vector4(look.foam_color.r, look.foam_color.g, look.foam_color.b, look.foam_color.a));
 }
 
-Ref<PhysXFluidRenderEffect> PhysXFluidRenderEffect::get_shared() {
-	if (shared_effect.is_null()) {
-		shared_effect.instantiate();
-	}
-	return shared_effect;
+Ref<PhysXFluidRenderEffect> PhysXFluidRenderEffect::get_shared(const ObjectID &p_world) {
+	WorldFluid *w = world_fluids.getptr(p_world);
+	return w != nullptr ? w->effect : Ref<PhysXFluidRenderEffect>();
 }
 
 void PhysXFluidRenderEffect::free_shared() {
-	for (const KeyValue<ObjectID, RID> &kv : proxies) {
-		RenderingServer::get_singleton()->free_rid(kv.value);
+	for (const KeyValue<ObjectID, WorldFluid> &kv : world_fluids) {
+		RenderingServer::get_singleton()->free_rid(kv.value.proxy);
 	}
-	proxies.clear();
-	proxy_mesh.unref();
-	proxy_material.unref();
+	world_fluids.clear();
 	proxy_shader.unref();
 	proxy_shader_layered.unref();
-	surf_a_texture.unref();
-	surf_b_texture.unref();
-	surf_a_layers.unref();
-	surf_b_layers.unref();
-	proxy_layered = false;
-	textures_hooked = false;
-	proxies_shown = false;
-	ready_since = UINT64_MAX;
-	shared_effect.unref();
 }
 
 PhysXFluidRenderEffect::PhysXFluidRenderEffect() {
@@ -977,8 +957,8 @@ void PhysXFluidRenderEffect::_dispatch(RenderingDevice *p_rd, int p_pass, const 
 }
 
 void PhysXFluidRenderEffect::_render(int p_callback_type, const RenderData *p_render_data) {
-	// Every fluid's particles become one surface (streams that meet merge);
-	// the shading comes from the fluid nearest the camera.
+	// Every fluid's particles in this world become one surface (streams that meet merge); the shading comes from the
+	// fluid nearest the camera. Another world's fluids aren't in this frame.
 	PackedFloat32Array points;
 	PackedFloat32Array foam;
 	Snapshot look;
@@ -989,7 +969,15 @@ void PhysXFluidRenderEffect::_render(int p_callback_type, const RenderData *p_re
 		}
 		int total = 0;
 		int foam_total = 0;
+		bool any = false;
 		for (const KeyValue<ObjectID, Snapshot> &kv : fluids) {
+			if (kv.value.world != world) {
+				continue;
+			}
+			if (!any) {
+				look = kv.value;
+				any = true;
+			}
 			total += kv.value.points.size();
 			foam_total += kv.value.foam.size();
 		}
@@ -1001,6 +989,9 @@ void PhysXFluidRenderEffect::_render(int p_callback_type, const RenderData *p_re
 		float *w = points.ptrw();
 		float *fw = foam.ptrw();
 		for (const KeyValue<ObjectID, Snapshot> &kv : fluids) {
+			if (kv.value.world != world) {
+				continue;
+			}
 			memcpy(w, kv.value.points.ptr(), kv.value.points.size() * sizeof(float));
 			w += kv.value.points.size();
 			memcpy(fw, kv.value.foam.ptr(), kv.value.foam.size() * sizeof(float));
@@ -1012,7 +1003,6 @@ void PhysXFluidRenderEffect::_render(int p_callback_type, const RenderData *p_re
 		if (foam_total == 0) {
 			foam.resize(0);
 		}
-		look = fluids.begin()->value;
 	}
 	if (p_render_data == nullptr) {
 		return;
@@ -1038,6 +1028,9 @@ void PhysXFluidRenderEffect::_render(int p_callback_type, const RenderData *p_re
 		MutexLock lock(mutex);
 		real_t best = 1e30;
 		for (const KeyValue<ObjectID, Snapshot> &kv : fluids) {
+			if (kv.value.world != world) {
+				continue;
+			}
 			const real_t d = cam.origin.distance_squared_to(kv.value.center);
 			if (d < best) {
 				best = d;

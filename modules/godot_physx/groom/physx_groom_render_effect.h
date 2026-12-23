@@ -75,13 +75,15 @@ public:
 	static void set_points(const ObjectID &p_groom, uint64_t p_version, const PackedFloat32Array &p_points);
 	// Every frame: where the groom is, its LOD and its look, and its simulated points (GroomSim's texture, world space,
 	// p_sim_width texels a row; an invalid RID when it isn't simulated).
-	static void set_state(const ObjectID &p_groom, const Transform3D &p_transform, float p_strand_fraction, float p_width_scale, const Look &p_look, const RID &p_sim_points = RID(), int p_sim_width = 0);
+	// p_world: the World3D it's in (drawn only there).
+	static void set_state(const ObjectID &p_groom, const ObjectID &p_world, const Transform3D &p_transform, float p_strand_fraction, float p_width_scale, const Look &p_look, const RID &p_sim_points = RID(), int p_sim_width = 0);
 	static void remove_groom(const ObjectID &p_groom);
 
 	static void attach_world(World3D *p_world);
 	static void detach_world(const ObjectID &p_world);
 	static void install(World3D *p_world, Camera3D *p_camera);
-	static Ref<PhysXGroomRenderEffect> get_shared();
+	// The effect of world p_world (one per world with screen-space grooms; made by attach_world).
+	static Ref<PhysXGroomRenderEffect> get_shared(const ObjectID &p_world);
 	static void free_shared();
 
 	PhysXGroomRenderEffect();
@@ -97,26 +99,36 @@ private:
 		Look look;
 		RID sim_points;
 		int sim_width = 0;
+		ObjectID world;
 	};
 	static Mutex mutex;
 	static HashMap<ObjectID, Groom> grooms;
 
 	static HashMap<ObjectID, int> worlds; // screen-space grooms, per world
-	// The two proxy quads of each world: the strand behind, then the strand in front.
 	static constexpr int LAYERS = 2;
 	static constexpr int TEXTURES = 7;
-	static HashMap<ObjectID, RID> proxies[LAYERS];
-	static Ref<QuadMesh> proxy_meshes[LAYERS];
-	static Ref<ShaderMaterial> proxy_materials[LAYERS];
 	static Ref<Shader> proxy_shader, proxy_shader_layered;
-	static Ref<Texture2DRD> hair_textures[TEXTURES];
-	static Ref<Texture2DArrayRD> hair_layers[TEXTURES];
-	static RID published[TEXTURES];
-	static uint32_t published_views;
-	static bool proxy_layered;
-	static bool textures_hooked, proxies_shown;
-	static uint64_t ready_since;
-	static void _update_proxy(Camera3D *p_camera);
+	// Each world with screen-space grooms: its effect (which draws that world's grooms only) and the two proxy quads
+	// that shade what it drew, the strand behind, then the strand in front (main thread).
+	struct WorldHair {
+		Ref<PhysXGroomRenderEffect> effect;
+		RID proxies[LAYERS];
+		Ref<QuadMesh> proxy_meshes[LAYERS];
+		Ref<ShaderMaterial> proxy_materials[LAYERS];
+		Ref<Texture2DRD> hair_textures[TEXTURES];
+		Ref<Texture2DArrayRD> hair_layers[TEXTURES];
+		bool proxy_layered = false;
+		bool textures_hooked = false;
+		bool proxies_shown = false;
+		uint64_t ready_since = UINT64_MAX;
+	};
+	static HashMap<ObjectID, WorldHair> world_hair;
+	static void _update_proxy(const ObjectID &p_world);
+
+	ObjectID world; // the World3D this one draws
+	// This effect's targets, for its world's proxies (under the mutex).
+	RID published[TEXTURES];
+	uint32_t published_views = 1;
 
 	// GPU state (render thread only).
 	enum Pass {

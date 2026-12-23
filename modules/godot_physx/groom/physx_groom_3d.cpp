@@ -358,7 +358,7 @@ void PhysXGroom3D::_update_screen_space() {
 	look.self_shadow = self_shadow;
 	look.roughness = roughness;
 	look.shading_model = shading_model;
-	PhysXGroomRenderEffect::set_state(get_instance_id(), get_global_transform(), strand_fraction, width_scale, look, sim_running ? sim->get_texture() : RID(), sim_running ? sim->get_width() : 0);
+	PhysXGroomRenderEffect::set_state(get_instance_id(), world_id, get_global_transform(), strand_fraction, width_scale, look, sim_running ? sim->get_texture() : RID(), sim_running ? sim->get_width() : 0);
 	Viewport *viewport = get_viewport();
 	PhysXGroomRenderEffect::install(world, viewport ? viewport->get_camera_3d() : nullptr);
 	RenderingServer::get_singleton()->instance_geometry_set_cast_shadows_setting(get_instance(), get_cast_shadows_setting() == SHADOW_CASTING_SETTING_OFF ? RSE::SHADOW_CASTING_SETTING_OFF : RSE::SHADOW_CASTING_SETTING_SHADOWS_ONLY);

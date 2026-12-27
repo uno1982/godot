@@ -1899,7 +1899,10 @@ For deterministic lockstep multiplayer, use the Jolt backend.
 - **Not yet implemented:** joint softness / bias / restitution parameters.
   (6DOF linear and angular springs and motors are supported, mapped onto PhysX
   joint drives; a motor's force limit is a force or torque, as in Jolt, and a
-  running motor keeps its bodies awake. SLERP and acceleration drives, spring
+  running motor keeps its bodies awake. Once set, `PARAM_LINEAR_DRIVE_FORCE_LIMIT`
+  and `PARAM_ANGULAR_DRIVE_TORQUE_LIMIT` limit the motor and the spring alike,
+  over the deprecated motor force limits and the `PhysX` spring limits, as in
+  Jolt. SLERP and acceleration drives, spring
   force limits and drive targets are on the `PhysX` singleton, see
   [Active ragdolls](#active-ragdolls--joint-drives).)
 - **Bounce between two bouncy bodies.** Godot Physics and Jolt combine two

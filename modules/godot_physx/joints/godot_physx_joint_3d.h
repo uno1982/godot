@@ -34,6 +34,8 @@
 #include "core/templates/rid.h"
 #include "servers/physics_3d/physics_server_3d.h"
 
+#include <cfloat>
+
 namespace physx {
 class PxJoint;
 } //namespace physx
@@ -81,6 +83,11 @@ class GodotPhysXJoint3D {
 		real_t ang_spring_stiffness = 0.0, ang_spring_damping = 0.0, ang_spring_eq = 0.0;
 		// Beyond Godot's API (PhysX.joint_set_*): a spring's own force / torque limit.
 		real_t lin_spring_force_limit = Math::INF, ang_spring_torque_limit = Math::INF;
+		// Godot's drive limits (PARAM_LINEAR_DRIVE_FORCE_LIMIT / PARAM_ANGULAR_DRIVE_TORQUE_LIMIT): once set they
+		// limit the motor and the spring alike, over the deprecated motor limits, as in Jolt. The joint node sends them
+		// only when they were set.
+		real_t lin_drive_force = FLT_MAX, ang_drive_torque = FLT_MAX;
+		bool lin_drive_set = false, ang_drive_set = false;
 	} axis6[3];
 
 	// Active-ragdoll drives (PhysX.joint_set_*), on pin, hinge, cone twist and 6DOF joints. A SLERP drive turns

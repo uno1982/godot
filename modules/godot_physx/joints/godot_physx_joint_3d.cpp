@@ -300,7 +300,10 @@ void GodotPhysXJoint3D::_apply_params() {
 				}
 				const PxReal k = ax.lin_spring ? (PxReal)ax.lin_spring_stiffness : 0.0f;
 				const PxReal d = ax.lin_spring ? (PxReal)ax.lin_spring_damping : 1.0e6f;
-				const PxReal f = (ax.lin_motor && ax.lin_motor_force > 0.0) ? (PxReal)ax.lin_motor_force : _drive_limit(ax.lin_spring_force_limit);
+				PxReal f = (ax.lin_motor && ax.lin_motor_force > 0.0) ? (PxReal)ax.lin_motor_force : _drive_limit(ax.lin_spring_force_limit);
+				if (ax.lin_drive_set) {
+					f = _drive_limit(ax.lin_drive_force);
+				}
 				// A motor keeps its force units: its limit is Godot's force limit.
 				j->setDrive((PxD6Drive::Enum)(PxD6Drive::eX + a), PxD6JointDrive(k, d, f, drive_acceleration && !ax.lin_motor));
 				if (ax.lin_motor) {
@@ -324,7 +327,8 @@ void GodotPhysXJoint3D::_apply_params() {
 					continue;
 				}
 				if (!slerp_drive) {
-					j->setDrive(ang_drives[a], PxD6JointDrive((PxReal)ax.ang_spring_stiffness, (PxReal)ax.ang_spring_damping, _drive_limit(ax.ang_spring_torque_limit), drive_acceleration));
+					const real_t limit = ax.ang_drive_set ? ax.ang_drive_torque : ax.ang_spring_torque_limit;
+					j->setDrive(ang_drives[a], PxD6JointDrive((PxReal)ax.ang_spring_stiffness, (PxReal)ax.ang_spring_damping, _drive_limit(limit), drive_acceleration));
 				}
 				if (!(ax.ang_limit && ax.ang_upper > ax.ang_lower)) {
 					j->setMotion(ang_axes[a], PxD6Motion::eFREE);
@@ -338,7 +342,10 @@ void GodotPhysXJoint3D::_apply_params() {
 				if (!ax.ang_motor || slerp_drive) {
 					continue;
 				}
-				const PxReal f = ax.ang_motor_force > 0.0 ? (PxReal)ax.ang_motor_force : PX_MAX_F32;
+				PxReal f = ax.ang_motor_force > 0.0 ? (PxReal)ax.ang_motor_force : PX_MAX_F32;
+				if (ax.ang_drive_set) {
+					f = _drive_limit(ax.ang_drive_torque);
+				}
 				j->setDrive(ang_drives[a], PxD6JointDrive(0.0f, 1.0e6f, f));
 				// Not negated like the limits: PhysX's drive velocity is actor0 relative to actor1, so this already
 				// turns body B the way Jolt does (a positive target spins it clockwise about the axis).
@@ -707,6 +714,14 @@ void GodotPhysXJoint3D::set_6dof_param(Vector3::Axis p_axis, PS3DE::G6DOFJointAx
 			has_drive_target = has_drive_target && ax.ang_spring_eq == p_value;
 			ax.ang_spring_eq = p_value;
 			break;
+		case PS3DE::G6DOF_JOINT_LINEAR_DRIVE_FORCE_LIMIT:
+			ax.lin_drive_force = p_value;
+			ax.lin_drive_set = true;
+			break;
+		case PS3DE::G6DOF_JOINT_ANGULAR_DRIVE_TORQUE_LIMIT:
+			ax.ang_drive_torque = p_value;
+			ax.ang_drive_set = true;
+			break;
 		default: {
 			// Bullet-era softness / restitution / ERP / damping -- unsupported here, as in Jolt; a warning only when
 			// set away from Godot's default (the node sends every parameter when it builds the joint).
@@ -758,6 +773,18 @@ real_t GodotPhysXJoint3D::get_6dof_param(Vector3::Axis p_axis, PS3DE::G6DOFJoint
 			return ax.ang_spring_damping;
 		case PS3DE::G6DOF_JOINT_ANGULAR_SPRING_EQUILIBRIUM_POINT:
 			return ax.ang_spring_eq;
+		case PS3DE::G6DOF_JOINT_LINEAR_MOTOR_TARGET_VELOCITY:
+			return ax.lin_motor_target;
+		case PS3DE::G6DOF_JOINT_LINEAR_MOTOR_FORCE_LIMIT:
+			return ax.lin_motor_force;
+		case PS3DE::G6DOF_JOINT_ANGULAR_MOTOR_TARGET_VELOCITY:
+			return ax.ang_motor_target;
+		case PS3DE::G6DOF_JOINT_ANGULAR_MOTOR_FORCE_LIMIT:
+			return ax.ang_motor_force;
+		case PS3DE::G6DOF_JOINT_LINEAR_DRIVE_FORCE_LIMIT:
+			return ax.lin_drive_force;
+		case PS3DE::G6DOF_JOINT_ANGULAR_DRIVE_TORQUE_LIMIT:
+			return ax.ang_drive_torque;
 		default:
 			return 0.0;
 	}

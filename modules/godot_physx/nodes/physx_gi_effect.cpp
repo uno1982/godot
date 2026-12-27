@@ -38,6 +38,7 @@
 #include "core/os/os.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/resources/3d/world_3d.h"
+#include "servers/rendering/renderer_rd/effects/copy_effects.h"
 #include "servers/rendering/renderer_rd/environment/sky.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
@@ -66,6 +67,7 @@ uint64_t PhysXGIEffect::debug_stat_serial = 0;
 namespace {
 
 Ref<PhysXGIEffect> shared_effect;
+Ref<PhysXGICaptureEffect> shared_capture;
 
 // The frame's camera, shared by every pass at binding 9, and the view-space helpers. Positions are rebuilt from depth
 // exactly as Godot's gi.glsl does (reverse-Z depth, linearised with the near / far planes); pixel_from_view is its
@@ -2743,12 +2745,14 @@ void PhysXGIEffect::detach_world(const ObjectID &p_world) {
 	}
 	worlds.erase(p_world);
 	PhysXCompositorEffects::uninstall(p_world, get_shared());
+	PhysXCompositorEffects::uninstall(p_world, get_shared_capture());
 }
 
 void PhysXGIEffect::install(World3D *p_world, Camera3D *p_camera) {
 	ERR_FAIL_NULL(p_world);
 	ERR_FAIL_COND(!worlds.has(p_world->get_instance_id()));
 	PhysXCompositorEffects::install(p_world, p_camera, get_shared(), PhysXCompositorEffects::ORDER_GI);
+	PhysXCompositorEffects::install(p_world, p_camera, get_shared_capture(), PhysXCompositorEffects::ORDER_GI_CAPTURE);
 }
 
 Ref<PhysXGIEffect> PhysXGIEffect::get_shared() {
@@ -2758,8 +2762,38 @@ Ref<PhysXGIEffect> PhysXGIEffect::get_shared() {
 	return shared_effect;
 }
 
+Ref<CompositorEffect> PhysXGIEffect::get_shared_capture() {
+	if (shared_capture.is_null()) {
+		shared_capture.instantiate();
+	}
+	return shared_capture;
+}
+
 void PhysXGIEffect::free_shared() {
 	shared_effect.unref();
+	shared_capture.unref();
+}
+
+PhysXGICaptureEffect::PhysXGICaptureEffect() {
+	set_effect_callback_type(EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT);
+	set_access_resolved_color(true);
+	RenderingServer::get_singleton()->compositor_effect_set_callback(get_rid(), RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT, callable_mp(this, &PhysXGICaptureEffect::_render));
+}
+
+void PhysXGICaptureEffect::_render(int p_callback_type, const RenderData *p_render_data) {
+	RenderSceneBuffersRD *buffers = Object::cast_to<RenderSceneBuffersRD>(p_render_data->get_render_scene_buffers().ptr());
+	static const StringName view_scope = "pxtgi";
+	if (buffers == nullptr || !buffers->has_custom_data(view_scope)) {
+		return; // PXTGI didn't draw this viewport
+	}
+	Ref<PhysXGIView> view = buffers->get_custom_data(view_scope);
+	const Size2i size = buffers->get_internal_size();
+	if (view.is_null() || view->opaque_image.is_null() || view->targets_for != size) {
+		return;
+	}
+	// A pixel a shader left NaN or infinite would turn every ray that reads it, and through the cache its neighbors, black.
+	RendererRD::CopyEffects::get_singleton()->copy_to_rect(buffers->get_internal_texture(), view->opaque_image, Rect2i(Point2i(), size), false, false, false, false, false, true);
+	view->have_opaque_image = true;
 }
 
 PhysXGIEffect::PhysXGIEffect() {
@@ -2868,7 +2902,7 @@ void PhysXGIView::free_data() {
 	if (rd == nullptr) {
 		return;
 	}
-	for (RID *r : { &trace, &light_slope_trace, &rays_trace, &light_slope[0], &light_slope[1], &hit_slope[0], &hit_slope[1], &light_slope_filtered[0], &light_slope_filtered[1], &hit_slope_filtered[0], &hit_slope_filtered[1], &accum[0], &accum[1], &accum_depth[0], &accum_depth[1], &moments[0], &moments[1], &change[0], &change[1], &variance, &filtered[0], &filtered[1], &filtered_variance[0], &filtered_variance[1], &reflect_trace, &reflect_accum[0], &reflect_accum[1], &reflect_depth[0], &reflect_depth[1], &reflect_filtered[0], &reflect_filtered[1] }) {
+	for (RID *r : { &trace, &light_slope_trace, &rays_trace, &light_slope[0], &light_slope[1], &hit_slope[0], &hit_slope[1], &light_slope_filtered[0], &light_slope_filtered[1], &hit_slope_filtered[0], &hit_slope_filtered[1], &accum[0], &accum[1], &accum_depth[0], &accum_depth[1], &moments[0], &moments[1], &change[0], &change[1], &variance, &filtered[0], &filtered[1], &filtered_variance[0], &filtered_variance[1], &reflect_trace, &reflect_accum[0], &reflect_accum[1], &reflect_depth[0], &reflect_depth[1], &reflect_filtered[0], &reflect_filtered[1], &opaque_image }) {
 		if (r->is_valid()) {
 			rd->free_rid(*r);
 			*r = RID();
@@ -2876,6 +2910,7 @@ void PhysXGIView::free_data() {
 	}
 	targets_for = Size2i();
 	have_history = false;
+	have_opaque_image = false;
 }
 
 void PhysXGIView::ensure(RenderingDevice *p_rd, const Size2i &p_frame) {
@@ -2892,6 +2927,13 @@ void PhysXGIView::ensure(RenderingDevice *p_rd, const Size2i &p_frame) {
 	tf.width = trace_size.x;
 	tf.height = trace_size.y;
 	trace = p_rd->texture_create(tf, RD::TextureView());
+	{
+		RD::TextureFormat full = tf;
+		full.width = p_frame.x;
+		full.height = p_frame.y;
+		full.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+		opaque_image = p_rd->texture_create(full, RD::TextureView());
+	}
 	light_slope_trace = p_rd->texture_create(tf, RD::TextureView());
 	rays_trace = p_rd->texture_create(tf, RD::TextureView());
 	for (int i = 0; i < 2; i++) {
@@ -3008,7 +3050,6 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 	const RID reflection = buffers->get_texture(gi_scope, reflection_name);
 	const RID normal = buffers->get_texture(clustered_scope, normal_name);
 	const RID depth = buffers->get_depth_texture();
-	RID color = buffers->get_internal_texture(); // still last frame's image: the opaque pass hasn't run yet
 	const RD::TextureFormat out_format = rd->texture_get_format(ambient);
 	const Size2i out_size(out_format.width, out_format.height);
 	// This viewport's targets and history.
@@ -3035,7 +3076,9 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 	// No last frame yet (the first, or the first since the buffers were remade at a new size): Godot's image is a new
 	// texture then, never drawn into, and on Vulkan holds whatever its memory did. Read as the light at the rays' hits,
 	// that garbage would go into the radiance cache and spread from there for hundreds of frames; black instead.
-	if (!v.have_history) {
+	// Last frame's image before its transparent pass (PhysXGICaptureEffect).
+	RID color = v.opaque_image;
+	if (!v.have_history || !v.have_opaque_image) {
 		color = RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
 	}
 

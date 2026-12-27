@@ -226,6 +226,7 @@ void PhysXMirror3D::_pre_draw() {
 		TypedArray<CompositorEffect> effects;
 		if (lit) {
 			effects.push_back(PhysXGIEffect::get_shared());
+			effects.push_back(PhysXGIEffect::get_shared_capture());
 		}
 		compositor->set_compositor_effects(effects);
 	}

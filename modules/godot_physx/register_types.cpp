@@ -157,6 +157,7 @@ void initialize_godot_physx_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_CLASS(PXTGIEmissionMeter);
 		GDREGISTER_CLASS(PhysXShaderOptimizer);
 		GDREGISTER_INTERNAL_CLASS(PhysXGIEffect);
+		GDREGISTER_INTERNAL_CLASS(PhysXGICaptureEffect);
 		GDREGISTER_CLASS(PhysXLensDirt3D);
 		GDREGISTER_INTERNAL_CLASS(PhysXLensDirtEffect);
 		GDREGISTER_CLASS(PhysXLensFlareSettings);

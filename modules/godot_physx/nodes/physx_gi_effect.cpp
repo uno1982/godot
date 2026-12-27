@@ -2783,8 +2783,8 @@ PhysXGICaptureEffect::PhysXGICaptureEffect() {
 void PhysXGICaptureEffect::_render(int p_callback_type, const RenderData *p_render_data) {
 	RenderSceneBuffersRD *buffers = Object::cast_to<RenderSceneBuffersRD>(p_render_data->get_render_scene_buffers().ptr());
 	static const StringName view_scope = "pxtgi";
-	if (buffers == nullptr || !buffers->has_custom_data(view_scope)) {
-		return; // PXTGI didn't draw this viewport
+	if (buffers == nullptr || !buffers->has_custom_data(view_scope) || buffers->get_view_count() > 1) {
+		return; // PXTGI didn't draw this viewport (it has no stereo path yet)
 	}
 	Ref<PhysXGIView> view = buffers->get_custom_data(view_scope);
 	const Size2i size = buffers->get_internal_size();

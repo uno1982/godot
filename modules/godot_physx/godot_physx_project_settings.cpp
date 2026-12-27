@@ -39,6 +39,10 @@ void GodotPhysXProjectSettings::register_settings() {
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/simulation/stabilization"), true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/simulation/cpu_worker_threads", PROPERTY_HINT_RANGE, U"0,32,1"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "physics/physx_3d/simulation/max_depenetration_velocity", PROPERTY_HINT_RANGE, "0,100,0.1,suffix:m/s"), 0.0);
+	// A body's speed caps, Jolt's defaults (a project switched from Jolt moves the same; PhysX's own defaults are 100 rad/s
+	// and unbounded).
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "physics/physx_3d/simulation/max_linear_velocity", PROPERTY_HINT_RANGE, U"0,500,0.01,or_greater,suffix:m/s"), 500.0);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "physics/physx_3d/simulation/max_angular_velocity", PROPERTY_HINT_RANGE, U"0,2700,0.01,or_greater,radians_as_degrees,suffix:\u00B0/s"), Math::deg_to_rad(2700.0));
 	// Both solver paths use these (a CPU-only build used to leave them unregistered, so jointed bodies got 1 / 1).
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/simulation/jointed_position_iterations", PROPERTY_HINT_RANGE, "1,32,1"), 8);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/simulation/jointed_velocity_iterations", PROPERTY_HINT_RANGE, "1,32,1"), 2);
@@ -60,6 +64,8 @@ void GodotPhysXProjectSettings::read_settings() {
 	stabilization = GLOBAL_GET("physics/physx_3d/simulation/stabilization");
 	cpu_worker_threads = GLOBAL_GET("physics/physx_3d/simulation/cpu_worker_threads");
 	max_depenetration_velocity = GLOBAL_GET("physics/physx_3d/simulation/max_depenetration_velocity");
+	max_linear_velocity = GLOBAL_GET("physics/physx_3d/simulation/max_linear_velocity");
+	max_angular_velocity = GLOBAL_GET("physics/physx_3d/simulation/max_angular_velocity");
 	jointed_position_iterations = CLAMP((int)GLOBAL_GET("physics/physx_3d/simulation/jointed_position_iterations"), 1, 32);
 	jointed_velocity_iterations = CLAMP((int)GLOBAL_GET("physics/physx_3d/simulation/jointed_velocity_iterations"), 1, 32);
 	soft_body_mode = GLOBAL_GET("physics/physx_3d/soft_body/mode");

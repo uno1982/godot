@@ -292,7 +292,8 @@ void GodotPhysXBody3D::_build_actor() {
 	}
 }
 
-// The dynamic actor's mode-dependent state: mass + inertia, gravity, sleep (non-kinematic), CCD, depenetration cap.
+// The dynamic actor's mode-dependent state: mass + inertia, gravity, sleep (non-kinematic), CCD, depenetration and
+// speed caps.
 void GodotPhysXBody3D::_apply_dynamic_flags() {
 	PxRigidDynamic *dyn = px_actor ? px_actor->is<PxRigidDynamic>() : nullptr;
 	if (!dyn || !space) {
@@ -333,6 +334,9 @@ void GodotPhysXBody3D::_apply_dynamic_flags() {
 	if (GodotPhysXProjectSettings::max_depenetration_velocity > 0.0) {
 		dyn->setMaxDepenetrationVelocity((PxReal)GodotPhysXProjectSettings::max_depenetration_velocity);
 	}
+	// Speed caps, as Jolt's (see the project settings).
+	dyn->setMaxLinearVelocity((PxReal)CLAMP(GodotPhysXProjectSettings::max_linear_velocity, 0.0f, 1.0e15f));
+	dyn->setMaxAngularVelocity((PxReal)CLAMP(GodotPhysXProjectSettings::max_angular_velocity, 0.0f, 1.0e15f));
 }
 
 void GodotPhysXBody3D::set_space(GodotPhysXSpace3D *p_space) {

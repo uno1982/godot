@@ -86,6 +86,12 @@ public:
 	// lets stacks and piles sink into each other and slump (a tall wall of loose boxes no longer holds).
 	inline static float max_depenetration_velocity = 0.0f;
 
+	// physics/physx_3d/simulation/max_linear_velocity, max_angular_velocity
+	// How fast a body may move (m/s) and spin (rad/s; degrees per second in the editor). Jolt's defaults, 500 m/s and
+	// 2700 deg/s, so a project switched from Jolt moves the same (PhysX's own are unbounded and 100 rad/s).
+	inline static float max_linear_velocity = 500.0f;
+	inline static float max_angular_velocity = 47.1238898f;
+
 	// physics/physx_3d/simulation/jointed_position_iterations, jointed_velocity_iterations
 	// Solver iterations of a body with joints (ragdoll bones, hinged props). Bodies without joints stay at 4 / 1. On the
 	// GPU path the highest count of any body applies to the whole scene. Read once at start.

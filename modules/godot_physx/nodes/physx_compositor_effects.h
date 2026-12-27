@@ -60,6 +60,8 @@ public:
 		// Flow's gas that sorts with transparent geometry: before the transparent pass, after the fluid (the gas is
 		// marched up to the liquid) and the hair (hair in the gas is behind what's in front of it).
 		ORDER_FLOW_BEFORE_TRANSPARENT = 7,
+		// PXTGI's copy of the frame before its transparent pass: after everything drawn over opaque geometry.
+		ORDER_GI_CAPTURE = 8,
 		// The sky's passes over opaque geometry, before the transparent pass and the fluid: the cloud shadows darken the
 		// surfaces, the aerial perspective sinks them into the air, the volumetric clouds go in front of both.
 		ORDER_CLOUD_SHADOW = -3,

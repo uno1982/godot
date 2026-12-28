@@ -1220,6 +1220,22 @@ A script that draws the garment itself finds the render copy with
 `get_render_instance()`, and the particle each of its vertices is drawn from
 with `get_vertex_particles()`.
 
+## Grabbing cloth and the editor preview
+
+Both cloth nodes can be held by other nodes. `grab(node, radius)` makes a node
+hold the free vertices within `radius` of it until `release(node)`: a hand
+picking up a sheet, a pickup point carrying a cape. A `PhysXClothGrabber3D`
+does the same from properties (`cloth`, `radius`, `grabbing`), so it can be
+keyframed in an `AnimationPlayer`. `PhysXSkinnedCloth3D` also has
+`attachments`: nodes that hold the garment from the moment it's built, such as
+a marker lifting a hem.
+
+In the editor, **Simulate Cloth** in the 3D viewport toolbar runs every cloth in
+the scene in place: playing an animation or moving an attachment or a grabber
+moves it live, and a left click on a cloth grabs it with the mouse (the toolbar's
+**Grab Radius**). **Reset** starts over from the rest shape. Nothing the preview
+does is saved.
+
 ## Hair — `PhysXGroom3D` (experimental)
 
 Hair and fur as real strands, from the Alembic grooms Blender, Houdini and
@@ -1541,7 +1557,8 @@ see past the vehicle, and a character can stand on a moving car's roof.
 `add_collision_exception_with()` stops a vehicle colliding with a body or another
 vehicle, chassis and wheels both; from the body's side,
 `PhysicsServer3D.body_add_collision_exception(body.get_rid(), vehicle.get_rid())`
-does the same. `Area3D` doesn't detect vehicles yet.
+does the same. `Area3D` detects vehicles, and its gravity and wind act on them
+(see [Area3D overrides](#area3d-overrides)).
 
 ## Water — `PhysXWaterSurface3D`
 

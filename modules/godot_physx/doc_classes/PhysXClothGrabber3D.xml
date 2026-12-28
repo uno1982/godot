@@ -5,7 +5,7 @@
 	</brief_description>
 	<description>
 		While [member grabbing] is on, the vertices (a skinned cloth's particles) of [member cloth] within [member radius] of this node follow it, keeping their offset in its space, until [member grabbing] is turned off. A [PhysXSkinnedCloth3D] goes back to following its animation when let go. Place it under a hand bone, a camera or a pickup point and switch [member grabbing] from gameplay code, or keyframe its position and [member grabbing] in an [AnimationPlayer] to carry cloth around and drop it.
-		When [member grabbing] is on and nothing is held (the cloth was out of reach, or was reset), the grabber tries again every physics frame, so it takes hold as soon as the cloth comes within [member radius]. It only acts while the game runs, not in the editor.
+		When [member grabbing] is on and nothing is held (the cloth was out of reach, or was reset), the grabber tries again every physics frame, so it takes hold as soon as the cloth comes within [member radius]. It acts while the game runs, and in the editor while [b]Simulate Cloth[/b] in the 3D viewport toolbar is on.
 		[codeblock]
 		# A hand that picks the blanket up on click and drops it on release.
 		func _unhandled_input(event):

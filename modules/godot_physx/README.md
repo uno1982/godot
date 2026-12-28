@@ -1922,9 +1922,8 @@ For deterministic lockstep multiplayer, use the Jolt backend.
   the ripples, boat wakes or wind waves drawn on it. The grid doesn't follow the camera, and the water ends at its edge.
 - **`PhysXWaterSurface3D`** has one flat water level and no currents: use
   `PhysXFlowingWater3D` for rivers.
-- **Vehicles** (`PhysXVehicle3D`, `PhysXMotorcycle3D`, `PhysXTank3D`) aren't
-  detected by `Area3D`, and they don't dent or break
-  ([#26](https://github.com/uno1982/godot/issues/26)).
+- **Vehicles** (`PhysXVehicle3D`, `PhysXMotorcycle3D`, `PhysXTank3D`) don't
+  dent or break ([#26](https://github.com/uno1982/godot/issues/26)).
 - **Hair (`PhysXGroom3D`)** simulation keeps strands off capsules and
   spheres only (no boxes, meshes or the floor) and off at most 16 of them,
   and the strands don't collide with each other. Screen Space hair writes its
@@ -1988,7 +1987,8 @@ For deterministic lockstep multiplayer, use the Jolt backend.
 - **`PhysXCloth3D` self-collision** is disabled; that cloth can pass through
   itself (`PhysXSkinnedCloth3D` has opt-in `self_collision`). Cloth tearing is
   not implemented. `PhysXCloth3D` pins follow a single shared
-  `anchor_path`; for cloth driven by a skeleton (a cape or robe on a
+  `anchor_path` (while the game runs, `grab()` or a `PhysXClothGrabber3D` can
+  hold other parts of it); for cloth driven by a skeleton (a cape or robe on a
   character), use `PhysXSkinnedCloth3D`, or stock `SoftBody3D` with
   per-vertex pins.
 - **NVIDIA Flow** (`PhysXFlow3D`):
@@ -2014,8 +2014,8 @@ For deterministic lockstep multiplayer, use the Jolt backend.
     falls behind game time (at 8 fps on a low-end tablet, about a third as
     fast);
   - Flow doesn't build on macOS.
-- **XR (stereo):** `PXTGI3D` is worked out once with the combined camera, not
-  per eye, so it's wrong in a headset
+- **XR (stereo):** `PXTGI3D` doesn't work in a stereo viewport yet: it prints
+  errors there and adds no light
   ([#30](https://github.com/uno1982/godot/issues/30)). The light shafts, lens
   effects, Flow gas, screen-space fluid surface and Screen Space hair are per
   eye. `PhysXMirror3D` shows both eyes the same view, and the sky's volumetric

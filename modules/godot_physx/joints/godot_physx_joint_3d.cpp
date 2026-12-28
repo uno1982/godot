@@ -212,7 +212,7 @@ void GodotPhysXJoint3D::_apply_params() {
 					// Godot's limit is an impulse per step; the D6's drive limits are forces (see below).
 					const GodotPhysXSpace3D *space = body_a ? body_a->get_space() : (body_b ? body_b->get_space() : nullptr);
 					const real_t step = (space && space->get_last_step() > 0.0) ? space->get_last_step() : 1.0 / Engine::get_singleton()->get_physics_ticks_per_second();
-					d6->setDrive(PxD6Drive::eTWIST, PxD6JointDrive(0.0f, 1.0e6f, hinge_motor_max_impulse > 0.0 ? _drive_limit(hinge_motor_max_impulse / step) : PX_MAX_F32));
+					d6->setDrive(PxD6Drive::eTWIST, PxD6JointDrive(0.0f, 1.0e6f, _drive_limit(MAX(hinge_motor_max_impulse, (real_t)0.0) / step)));
 					// Not negated as for the revolute drive: the D6's drive velocity runs the other way (see the 6DOF motors).
 					motor_ang_vel.x = hinge_motor_velocity;
 					motor_ang_axes = 1;
@@ -234,7 +234,7 @@ void GodotPhysXJoint3D::_apply_params() {
 			j->setRevoluteJointFlag(PxRevoluteJointFlag::eDRIVE_ENABLED, hinge_motor);
 			if (hinge_motor) {
 				j->setDriveVelocity((PxReal)-hinge_motor_velocity); // the other way round too (see the limits)
-				j->setDriveForceLimit((PxReal)(hinge_motor_max_impulse > 0.0 ? hinge_motor_max_impulse : PX_MAX_F32));
+				j->setDriveForceLimit(_drive_limit(MAX(hinge_motor_max_impulse, (real_t)0.0))); // 0: no torque, as in Jolt
 			}
 		} break;
 
@@ -300,7 +300,12 @@ void GodotPhysXJoint3D::_apply_params() {
 				}
 				const PxReal k = ax.lin_spring ? (PxReal)ax.lin_spring_stiffness : 0.0f;
 				const PxReal d = ax.lin_spring ? (PxReal)ax.lin_spring_damping : 1.0e6f;
-				const PxReal f = (ax.lin_motor && ax.lin_motor_force > 0.0) ? (PxReal)ax.lin_motor_force : _drive_limit(ax.lin_spring_force_limit);
+				// As in Jolt: a drive limit once set, else a motor's own limit (0 is no force, INF unlimited), else the
+				// spring's.
+				PxReal f = ax.lin_motor ? _drive_limit(MAX(ax.lin_motor_force, (real_t)0.0)) : _drive_limit(ax.lin_spring_force_limit);
+				if (ax.lin_drive_set) {
+					f = _drive_limit(ax.lin_drive_force);
+				}
 				// A motor keeps its force units: its limit is Godot's force limit.
 				j->setDrive((PxD6Drive::Enum)(PxD6Drive::eX + a), PxD6JointDrive(k, d, f, drive_acceleration && !ax.lin_motor));
 				if (ax.lin_motor) {
@@ -324,7 +329,8 @@ void GodotPhysXJoint3D::_apply_params() {
 					continue;
 				}
 				if (!slerp_drive) {
-					j->setDrive(ang_drives[a], PxD6JointDrive((PxReal)ax.ang_spring_stiffness, (PxReal)ax.ang_spring_damping, _drive_limit(ax.ang_spring_torque_limit), drive_acceleration));
+					const real_t limit = ax.ang_drive_set ? ax.ang_drive_torque : ax.ang_spring_torque_limit;
+					j->setDrive(ang_drives[a], PxD6JointDrive((PxReal)ax.ang_spring_stiffness, (PxReal)ax.ang_spring_damping, _drive_limit(limit), drive_acceleration));
 				}
 				if (!(ax.ang_limit && ax.ang_upper > ax.ang_lower)) {
 					j->setMotion(ang_axes[a], PxD6Motion::eFREE);
@@ -338,7 +344,10 @@ void GodotPhysXJoint3D::_apply_params() {
 				if (!ax.ang_motor || slerp_drive) {
 					continue;
 				}
-				const PxReal f = ax.ang_motor_force > 0.0 ? (PxReal)ax.ang_motor_force : PX_MAX_F32;
+				PxReal f = _drive_limit(MAX(ax.ang_motor_force, (real_t)0.0)); // 0: no torque, as in Jolt
+				if (ax.ang_drive_set) {
+					f = _drive_limit(ax.ang_drive_torque);
+				}
 				j->setDrive(ang_drives[a], PxD6JointDrive(0.0f, 1.0e6f, f));
 				// Not negated like the limits: PhysX's drive velocity is actor0 relative to actor1, so this already
 				// turns body B the way Jolt does (a positive target spins it clockwise about the axis).
@@ -758,6 +767,14 @@ real_t GodotPhysXJoint3D::get_6dof_param(Vector3::Axis p_axis, PhysicsServer3D::
 			return ax.ang_spring_damping;
 		case PhysicsServer3D::G6DOF_JOINT_ANGULAR_SPRING_EQUILIBRIUM_POINT:
 			return ax.ang_spring_eq;
+		case PhysicsServer3D::G6DOF_JOINT_LINEAR_MOTOR_TARGET_VELOCITY:
+			return ax.lin_motor_target;
+		case PhysicsServer3D::G6DOF_JOINT_LINEAR_MOTOR_FORCE_LIMIT:
+			return ax.lin_motor_force;
+		case PhysicsServer3D::G6DOF_JOINT_ANGULAR_MOTOR_TARGET_VELOCITY:
+			return ax.ang_motor_target;
+		case PhysicsServer3D::G6DOF_JOINT_ANGULAR_MOTOR_FORCE_LIMIT:
+			return ax.ang_motor_force;
 		default:
 			return 0.0;
 	}

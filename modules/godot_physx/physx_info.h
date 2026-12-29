@@ -48,6 +48,7 @@ protected:
 public:
 	static bool is_gpu_available();
 	static String get_gpu_device_name();
+	static PackedInt64Array sphere_overlap_ids(const RID &p_space, const Vector3 &p_center, real_t p_radius, uint32_t p_collision_mask, bool p_collide_with_areas, bool p_dynamic_only);
 	static Dictionary space_get_step_stats(const RID &p_space);
 
 	static void joint_set_slerp_drive(const RID &p_joint, bool p_enabled, real_t p_stiffness, real_t p_damping, real_t p_torque_limit);

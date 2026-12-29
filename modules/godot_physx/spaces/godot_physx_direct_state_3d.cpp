@@ -34,6 +34,7 @@
 #include "../godot_physx_server_3d.h"
 #include "../objects/godot_physx_area_3d.h"
 #include "../objects/godot_physx_body_3d.h"
+#include "../physx_info.h"
 #include "../shapes/godot_physx_shape_3d.h"
 #include "godot_physx_space_3d.h"
 
@@ -604,7 +605,55 @@ void query_contacts(const PxGeometry &p_shape, const PxTransform &p_pose, const 
 	}
 }
 
+// A compound collider can fill several batches. Keep the IDs across callbacks.
+class SphereIDCollector : public PxOverlapCallback {
+	PxOverlapHit batch[64];
+	HashSet<ObjectID> seen;
+	PackedInt64Array &ids;
+	bool dynamic_only;
+
+public:
+	SphereIDCollector(PackedInt64Array &r_ids, bool p_dynamic_only) :
+			PxOverlapCallback(batch, 64), ids(r_ids), dynamic_only(p_dynamic_only) {}
+
+	bool processTouches(const PxOverlapHit *p_hits, PxU32 p_count) override {
+		for (PxU32 i = 0; i < p_count; ++i) {
+			const QueryHitObject hit = hit_object(p_hits[i].actor, p_hits[i].shape);
+			if (dynamic_only && (!hit.body || (hit.body->get_mode() != PS3DE::BODY_MODE_RIGID && hit.body->get_mode() != PS3DE::BODY_MODE_RIGID_LINEAR))) {
+				continue;
+			}
+			if (hit.instance_id.is_valid() && !seen.has(hit.instance_id)) {
+				seen.insert(hit.instance_id);
+				ids.push_back(int64_t(hit.instance_id));
+			}
+		}
+		return true;
+	}
+};
+
 } //namespace
+
+PackedInt64Array PhysX::sphere_overlap_ids(const RID &p_space, const Vector3 &p_center, real_t p_radius, uint32_t p_collision_mask, bool p_collide_with_areas, bool p_dynamic_only) {
+	PackedInt64Array ids;
+	ERR_FAIL_NULL_V_MSG(GodotPhysXServer3D::get_singleton(), ids, "PhysX: PhysX is not the active physics engine.");
+	const PxSphereGeometry sphere((PxReal)p_radius);
+	const PxTransform pose(to_px(p_center));
+	ERR_FAIL_COND_V_MSG(!sphere.isValid() || !pose.isValid(), ids, "PhysX: expected a finite center and a finite positive sphere radius.");
+	GodotPhysXServer3D::run_on_physics_thread([&]() {
+		GodotPhysXSpace3D *space = GodotPhysXServer3D::get_singleton()->get_space(p_space);
+		ERR_FAIL_NULL_MSG(space, "PhysX: not a space RID.");
+		PxScene *scene = space->get_px_scene();
+		ERR_FAIL_NULL(scene);
+		QueryFilter filter;
+		filter.collision_mask = p_collision_mask;
+		filter.collide_with_areas = p_collide_with_areas && !p_dynamic_only;
+		SphereIDCollector collector(ids, p_dynamic_only);
+		const PxQueryFilterData fd(PxQueryFlag::eSTATIC | PxQueryFlag::eDYNAMIC | PxQueryFlag::ePREFILTER | PxQueryFlag::eNO_BLOCK);
+		scene->overlap(sphere, pose, collector, fd, &filter);
+	},
+			true);
+	return ids;
+}
 
 bool GodotPhysXDirectSpaceState3D::intersect_ray(const PS3DT::RayParameters &p_parameters, PS3DT::RayResult &r_result) {
 	PxScene *scene = space ? space->get_px_scene() : nullptr;

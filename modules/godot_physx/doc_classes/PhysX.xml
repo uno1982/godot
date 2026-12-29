@@ -150,5 +150,24 @@
 				Gathering these costs the step nothing measurable: PhysX keeps its statistics in every build, and the module only reads the clock between stages. The stages are also profiler zones named [code]PhysX: ...[/code] in an engine built with a profiler (Tracy or Perfetto). PhysX's own internal zones (broad phase, narrow phase, solver) are left out of the release PhysX libraries the module links.
 			</description>
 		</method>
+		<method name="sphere_overlap_ids" qualifiers="static">
+			<return type="PackedInt64Array" />
+			<param index="0" name="space" type="RID" />
+			<param index="1" name="center" type="Vector3" />
+			<param index="2" name="radius" type="float" />
+			<param index="3" name="collision_mask" type="int" default="4294967295" />
+			<param index="4" name="collide_with_areas" type="bool" default="false" />
+			<param index="5" name="dynamic_only" type="bool" default="false" />
+			<description>
+				Returns the distinct instance IDs of bodies with shapes overlapping a sphere in [param space]. The center is in world coordinates and the radius must be positive. Only layers in [param collision_mask] are considered. Objects without an attached instance ID are skipped. Result order is unspecified.
+				Set [param collide_with_areas] to include areas. Setting [param dynamic_only] restricts results to rigid and rigid linear bodies, excluding areas, static bodies and kinematic bodies. This only selects bodies and applies no forces.
+				Unlike [method PhysicsDirectSpaceState3D.intersect_shape], this returns no per-shape dictionaries and has no result limit. The call waits for the physics thread when necessary.
+				[codeblock]
+				var ids = PhysX.sphere_overlap_ids(get_world_3d().space, global_position, 2.0)
+				for id in ids:
+				    print(instance_from_id(id))
+				[/codeblock]
+			</description>
+		</method>
 	</methods>
 </class>

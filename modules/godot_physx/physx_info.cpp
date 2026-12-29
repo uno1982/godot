@@ -165,6 +165,7 @@ RID PhysX::physical_bone_get_joint(PhysicalBone3D *p_bone) {
 }
 
 void PhysX::_bind_methods() {
+	ClassDB::bind_static_method("PhysX", D_METHOD("sphere_overlap_ids", "space", "center", "radius", "collision_mask", "collide_with_areas", "dynamic_only"), &PhysX::sphere_overlap_ids, DEFVAL(UINT32_MAX), DEFVAL(false), DEFVAL(false));
 	ClassDB::bind_static_method("PhysX", D_METHOD("is_gpu_available"), &PhysX::is_gpu_available);
 	ClassDB::bind_static_method("PhysX", D_METHOD("get_gpu_device_name"), &PhysX::get_gpu_device_name);
 	ClassDB::bind_static_method("PhysX", D_METHOD("space_get_step_stats", "space"), &PhysX::space_get_step_stats);

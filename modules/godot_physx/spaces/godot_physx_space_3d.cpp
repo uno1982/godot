@@ -71,6 +71,30 @@ _FORCE_INLINE_ int shape_index(const PxShape *p_shape) {
 	return p_shape ? (int)reinterpret_cast<uintptr_t>(p_shape->userData) : 0;
 }
 
+// Only asymmetric dynamic pairs reach this callback. PhysX can run it on
+// multiple workers. Read the simulation filter data, never scene objects.
+// Zero inverse mass and inertia for this contact only, leaving the body's
+// response to all other contacts in the same step intact.
+class MaskContacts : public PxContactModifyCallback {
+public:
+	void onContactModify(PxContactModifyPair *p_pairs, PxU32 p_count) override {
+		for (PxU32 i = 0; i < p_count; ++i) {
+			PxContactModifyPair &pair = p_pairs[i];
+			const PxFilterData a = pair.shape[0]->getSimulationFilterData();
+			const PxFilterData b = pair.shape[1]->getSimulationFilterData();
+			if (!(a.word1 & b.word0)) {
+				pair.contacts.setInvMassScale0(0);
+				pair.contacts.setInvInertiaScale0(0);
+			}
+			if (!(b.word1 & a.word0)) {
+				pair.contacts.setInvMassScale1(0);
+				pair.contacts.setInvInertiaScale1(0);
+			}
+		}
+	}
+};
+MaskContacts g_mask_contacts;
+
 // Godot collision layer/mask + opt-in contact notification.
 PxFilterFlags godot_physx_filter_shader(
 		PxFilterObjectAttributes attributes0, PxFilterData filter_data0,
@@ -97,6 +121,14 @@ PxFilterFlags godot_physx_filter_shader(
 	}
 
 	pair_flags = PxPairFlag::eCONTACT_DEFAULT;
+	const bool responds0 = moves0 && (filter_data0.word1 & filter_data1.word0);
+	const bool responds1 = moves1 && (filter_data1.word1 & filter_data0.word0);
+	if (!responds0 && !responds1) {
+		// A static or kinematic body alone scans the other layer. Keep notifications.
+		pair_flags.clear(PxPairFlag::eSOLVE_CONTACT);
+	} else if (moves0 && moves1 && responds0 != responds1) {
+		pair_flags |= PxPairFlag::eMODIFY_CONTACTS;
+	}
 	if ((filter_data0.word2 | filter_data1.word2) & GodotPhysXBody3D::FILTER_REPORTS_CONTACTS) {
 		pair_flags |= PxPairFlag::eNOTIFY_TOUCH_FOUND |
 				PxPairFlag::eNOTIFY_TOUCH_PERSISTS |
@@ -229,6 +261,7 @@ GodotPhysXSpace3D::GodotPhysXSpace3D(PxPhysics *p_physics, PxDefaultCpuDispatche
 	scene_desc.gravity = to_px(gravity);
 	scene_desc.cpuDispatcher = p_dispatcher;
 	scene_desc.filterShader = godot_physx_filter_shader;
+	scene_desc.contactModifyCallback = &g_mask_contacts;
 	scene_desc.filterCallback = &g_filter_callback;
 	scene_desc.simulationEventCallback = &g_contact_callback;
 	scene_desc.flags |= PxSceneFlag::eENABLE_ACTIVE_ACTORS;

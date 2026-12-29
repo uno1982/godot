@@ -121,8 +121,11 @@ PxFilterFlags godot_physx_filter_shader(
 	}
 
 	pair_flags = PxPairFlag::eCONTACT_DEFAULT;
-	const bool responds0 = moves0 && (filter_data0.word1 & filter_data1.word0);
-	const bool responds1 = moves1 && (filter_data1.word1 & filter_data0.word0);
+	// One-way response applies between rigid bodies only: cloth, soft volumes and particles collide as before.
+	const bool rigid0 = PxGetFilterObjectType(attributes0) == PxFilterObjectType::eRIGID_STATIC || PxGetFilterObjectType(attributes0) == PxFilterObjectType::eRIGID_DYNAMIC;
+	const bool rigid1 = PxGetFilterObjectType(attributes1) == PxFilterObjectType::eRIGID_STATIC || PxGetFilterObjectType(attributes1) == PxFilterObjectType::eRIGID_DYNAMIC;
+	const bool responds0 = moves0 && (!rigid0 || !rigid1 || (filter_data0.word1 & filter_data1.word0));
+	const bool responds1 = moves1 && (!rigid0 || !rigid1 || (filter_data1.word1 & filter_data0.word0));
 	if (!responds0 && !responds1) {
 		// A static or kinematic body alone scans the other layer. Keep notifications.
 		pair_flags.clear(PxPairFlag::eSOLVE_CONTACT);

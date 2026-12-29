@@ -689,6 +689,11 @@ applies between rigid bodies and vehicles; cloth, soft volumes and particles
 collide with a body when either mask matches. (Up to 0.6.0 both bodies were
 pushed when either mask matched.)
 
+Use one-way contacts for pushing things around, not for piles: bodies resting
+on bodies that don't scan them never feel settled (the ones below don't carry
+their weight), so such a pile keeps moving and never sleeps. Jolt behaves the
+same.
+
 ## Characters on debris piles
 
 A `CharacterBody3D` rides the floor it stands on: the body's velocity at the

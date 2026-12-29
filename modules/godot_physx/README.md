@@ -677,6 +677,21 @@ test scene where 192 do the same.
   `find_groups`, `merge_group`); it needs a rendering device (not
   `--headless`), and a save made outside the editor may drop the files' UIDs.
 
+## One-way contact response
+
+A rigid body responds to a contact when its collision mask includes a layer
+of the other body. To let a crate push loose objects without being pushed
+back, include the crate layer in the loose objects' masks and omit their
+layer from the crate's mask. The crate can still respond normally to a wall.
+
+If both masks match, both dynamic bodies respond. If neither matches, the
+pair is filtered out. Static and kinematic bodies never take a solver
+impulse. Area monitoring, explicit impulses and collision exceptions keep
+their existing rules.
+
+Older PhysX builds solved contacts both ways when either mask matched.
+Projects relying on that behavior should enable both directions.
+
 ## Characters on debris piles
 
 A `CharacterBody3D` rides the floor it stands on: the body's velocity at the

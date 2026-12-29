@@ -48,27 +48,6 @@ String PhysX::get_gpu_device_name() {
 	return server != nullptr ? server->get_gpu_device_name() : String();
 }
 
-void PhysX::body_set_yielding(const RID &p_body, bool p_enabled) {
-	ERR_FAIL_NULL_MSG(GodotPhysXServer3D::get_singleton(), "PhysX: PhysX is not the active physics engine.");
-	GodotPhysXServer3D::run_on_physics_thread([p_body, p_enabled]() {
-		GodotPhysXBody3D *body = GodotPhysXServer3D::get_singleton()->get_body(p_body);
-		ERR_FAIL_NULL_MSG(body, "PhysX: not a body RID.");
-		body->set_yielding(p_enabled);
-	});
-}
-
-bool PhysX::body_is_yielding(const RID &p_body) {
-	ERR_FAIL_NULL_V_MSG(GodotPhysXServer3D::get_singleton(), false, "PhysX: PhysX is not the active physics engine.");
-	bool yielding = false;
-	GodotPhysXServer3D::run_on_physics_thread([&]() {
-		const GodotPhysXBody3D *body = GodotPhysXServer3D::get_singleton()->get_body(p_body);
-		ERR_FAIL_NULL_MSG(body, "PhysX: not a body RID.");
-		yielding = body->is_yielding();
-	},
-			true);
-	return yielding;
-}
-
 Dictionary PhysX::space_get_step_stats(const RID &p_space) {
 	ERR_FAIL_NULL_V_MSG(GodotPhysXServer3D::get_singleton(), Dictionary(), "PhysX: PhysX is not the active physics engine.");
 	// Read on the physics thread, between steps: the scene's statistics are only valid there.
@@ -186,8 +165,6 @@ RID PhysX::physical_bone_get_joint(PhysicalBone3D *p_bone) {
 }
 
 void PhysX::_bind_methods() {
-	ClassDB::bind_static_method("PhysX", D_METHOD("body_set_yielding", "body", "enabled"), &PhysX::body_set_yielding);
-	ClassDB::bind_static_method("PhysX", D_METHOD("body_is_yielding", "body"), &PhysX::body_is_yielding);
 	ClassDB::bind_static_method("PhysX", D_METHOD("is_gpu_available"), &PhysX::is_gpu_available);
 	ClassDB::bind_static_method("PhysX", D_METHOD("get_gpu_device_name"), &PhysX::get_gpu_device_name);
 	ClassDB::bind_static_method("PhysX", D_METHOD("space_get_step_stats", "space"), &PhysX::space_get_step_stats);

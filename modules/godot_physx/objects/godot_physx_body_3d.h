@@ -131,7 +131,6 @@ private:
 	uint32_t collision_layer = 1;
 	uint32_t collision_mask = 1;
 	uint32_t axis_lock = 0; // PS3DE::BodyAxis bitmask
-	bool yielding = false;
 	bool ccd = false;
 	bool ray_pickable = true; // input_ray_pickable: hit by the viewport's picking ray
 	bool can_sleep = true;
@@ -267,9 +266,6 @@ public:
 	uint32_t get_collision_layer() const { return collision_layer; }
 	void set_collision_mask(uint32_t p_mask);
 	uint32_t get_collision_mask() const { return collision_mask; }
-
-	void set_yielding(bool p_enabled);
-	bool is_yielding() const { return yielding; }
 
 	void set_ccd(bool p_enable);
 	bool is_ccd_enabled() const { return ccd; }

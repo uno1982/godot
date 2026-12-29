@@ -667,6 +667,18 @@ test scene where 192 do the same.
   `find_groups`, `merge_group`); it needs a rendering device (not
   `--headless`), and a save made outside the editor may drop the files' UIDs.
 
+## Collision layers and masks
+
+As on Jolt and Godot Physics, a body is pushed by a contact only when its
+`collision_mask` includes the other body's layer. If only one of two bodies
+scans the other, the contact pushes that one and leaves the other as it is:
+a crate whose mask leaves out the debris layer, while the debris scans the
+crate's layer, pushes debris aside without being pushed back. To have two
+bodies push each other, include each one's layer in the other's mask. This
+applies between rigid bodies and vehicles; cloth, soft volumes and particles
+collide with a body when either mask matches. (Up to 0.6.0 both bodies were
+pushed when either mask matched.)
+
 ## Characters on debris piles
 
 A `CharacterBody3D` rides the floor it stands on: the body's velocity at the

@@ -248,6 +248,10 @@ void GodotPhysXBody3D::_build_actor() {
 	}
 
 	px_actor->userData = this;
+	// In the default dominance matrix group 0 pushes group 1, but not the reverse.
+	if (yielding) {
+		px_actor->setDominanceGroup(1);
+	}
 
 	const bool non_kinematic_dynamic = _is_dynamic() && mode != PS3DE::BODY_MODE_KINEMATIC;
 
@@ -761,6 +765,13 @@ Variant GodotPhysXBody3D::get_state(PS3DE::BodyState p_state) const {
 			return can_sleep;
 	}
 	return Variant();
+}
+
+void GodotPhysXBody3D::set_yielding(bool p_enabled) {
+	yielding = p_enabled;
+	if (PxRigidActor *actor = _state_actor()) {
+		actor->setDominanceGroup(yielding ? 1 : 0);
+	}
 }
 
 void GodotPhysXBody3D::set_ccd(bool p_enable) {
@@ -1281,6 +1292,9 @@ PxRigidActor *GodotPhysXBody3D::_state_actor() const {
 
 void GodotPhysXBody3D::set_vehicle_actor(PxRigidDynamic *p_actor, GodotPhysXSpace3D *p_space) {
 	if (vehicle_actor && vehicle_actor->userData == this) {
+		if (yielding) {
+			vehicle_actor->setDominanceGroup(0);
+		}
 		vehicle_actor->userData = nullptr;
 	}
 	if (vehicle_actor && vehicle_space) {
@@ -1291,6 +1305,9 @@ void GodotPhysXBody3D::set_vehicle_actor(PxRigidDynamic *p_actor, GodotPhysXSpac
 	set_area_forces(false);
 	if (vehicle_actor) {
 		vehicle_actor->userData = this;
+		if (yielding) {
+			vehicle_actor->setDominanceGroup(1);
+		}
 		_apply_filter_data();
 		pull_transform_from_px();
 	}

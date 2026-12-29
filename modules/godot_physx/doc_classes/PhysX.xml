@@ -14,6 +14,22 @@
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="body_is_yielding" qualifiers="static">
+			<return type="bool" />
+			<param index="0" name="body" type="RID" />
+			<description>
+				Returns whether [method body_set_yielding] is enabled for [param body]. Defaults to [code]false[/code].
+			</description>
+		</method>
+		<method name="body_set_yielding" qualifiers="static">
+			<return type="void" />
+			<param index="0" name="body" type="RID" />
+			<param index="1" name="enabled" type="bool" />
+			<description>
+				If [param enabled], other dynamic bodies can push this body through contacts without receiving a contact impulse in return. Two yielding bodies still push each other. Useful for loose debris. Pass a physics body RID, for example [code]PhysX.body_set_yielding(debris.get_rid(), true)[/code].
+				Uses PhysX dominance group 1 when enabled and group 0 otherwise. The setting survives actor recreation. Contacts can still wake bodies. This does not filter collisions, change joints or prevent explicit impulses.
+			</description>
+		</method>
 		<method name="get_gpu_device_name" qualifiers="static">
 			<return type="String" />
 			<description>

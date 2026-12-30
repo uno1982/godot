@@ -1118,12 +1118,21 @@ bool is_tracked(const Node *p_node) {
 	return Object::cast_to<MeshInstance3D>(p_node) && !Object::cast_to<CollisionObject3D>(p_node->get_parent());
 }
 
-void collect(Node *p_node, HashSet<ObjectID> &r_tracked) {
-	if (is_tracked(p_node)) {
+// Whether a node is drawn in this world (a SubViewport with a world of its own holds another scene).
+bool in_world(const Node *p_node, const World3D *p_world) {
+	const Viewport *vp = Object::cast_to<Viewport>(p_node) ? Object::cast_to<Viewport>(p_node) : p_node->get_viewport();
+	return vp != nullptr && vp->find_world_3d().ptr() == p_world;
+}
+
+void collect(Node *p_node, HashSet<ObjectID> &r_tracked, const World3D *p_world, bool p_in_world) {
+	if (const Viewport *vp = Object::cast_to<Viewport>(p_node)) {
+		p_in_world = vp->find_world_3d().ptr() == p_world;
+	}
+	if (p_in_world && is_tracked(p_node)) {
 		r_tracked.insert(p_node->get_instance_id());
 	}
 	for (int i = 0; i < p_node->get_child_count(); i++) {
-		collect(p_node->get_child(i), r_tracked);
+		collect(p_node->get_child(i), r_tracked, p_world, p_in_world);
 	}
 }
 
@@ -1757,7 +1766,8 @@ void PXTGI3D::_track_all(Node *p_root) {
 	texture_averages.clear();
 	surface_areas.clear();
 	glow_surfaces.clear();
-	collect(p_root, tracked);
+	const World3D *world = get_world_3d().ptr();
+	collect(p_root, tracked, world, in_world(p_root, world));
 	tracked_root = p_root->get_instance_id();
 	tracked_changed = true;
 }
@@ -1767,7 +1777,7 @@ void PXTGI3D::_node_added(Node *p_node) {
 		return;
 	}
 	const Node *root = ObjectDB::get_instance<Node>(tracked_root);
-	if (root == nullptr || (root != get_tree()->get_root() && !root->is_ancestor_of(p_node))) {
+	if (root == nullptr || (root != get_tree()->get_root() && !root->is_ancestor_of(p_node)) || !in_world(p_node, get_world_3d().ptr())) {
 		return;
 	}
 	tracked.insert(p_node->get_instance_id());
@@ -2733,6 +2743,7 @@ void PXTGI3D::_publish() {
 		s.probe_overrides[i] = overrides;
 	}
 	s.light_changed = fresh_frames > 0;
+	s.world = get_world_3d()->get_instance_id();
 	PhysXGIEffect::set_settings(get_instance_id(), s);
 	// SDFGI is the switch that makes surfaces read the GI buffer, and what lights those that can't: alpha-blended ones
 	// (and volumetric fog) take its probes' light instead. Two cascades, with the sky and a bounce; the cells are small

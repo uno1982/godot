@@ -117,6 +117,7 @@ public:
 	static constexpr int NODE_FLOATS = 8;
 
 	struct Snapshot {
+		ObjectID world; // the World3D the node is in: only that world's effect draws it
 		Vector<float> primitives;
 		int primitive_count = 0;
 		uint64_t primitives_version = 0; // primitives and nodes: uploaded only when this changes
@@ -250,6 +251,7 @@ private:
 		PASS_CACHE,
 		PASS_RESOLVE,
 		PASS_REFLECT_FILTER,
+		PASS_CLEAR,
 		PASS_COUNT,
 	};
 	RID shaders[PASS_COUNT];
@@ -273,6 +275,12 @@ private:
 	int geometry_static_floats = 0; // where the dynamic part starts in the buffer
 	int geometry_dynamic_floats = 0;
 	bool failed = false;
+	ObjectID world; // the World3D this effect draws for (each has its own, with its own cache); under the mutex
+	// Counts the takeovers by another world (under the mutex); the render thread starts the cache and uploads over when
+	// it sees a new count, and only then marks it seen (a frame that returns early leaves it for the next).
+	uint32_t reassigned = 0;
+	uint32_t reassigned_seen = 0;
+	bool warned_orthogonal = false;
 
 	// The radiance cache: surface patches the off-screen rays hit, hashed by position (cells growing with distance from
 	// the camera) and facing; each holds the light leaving it, bounce light included, refined a ray per frame.
@@ -311,7 +319,7 @@ public:
 	static void detach_world(const ObjectID &p_world);
 	static void install(World3D *p_world, Camera3D *p_camera);
 
-	static Ref<PhysXGIEffect> get_shared();
+	static Ref<PhysXGIEffect> get_shared(const ObjectID &p_world);
 	// Installed with the shared effect, wherever it goes.
 	static Ref<CompositorEffect> get_shared_capture();
 	static void free_shared();

@@ -210,7 +210,8 @@ void PhysXMirror3D::_pre_draw() {
 	// The viewer's environment, tone mapping off (the viewer tone maps the glass with its frame); PXTGI's GI switch on
 	// when it lights the capture.
 	const Ref<Environment> source = _viewer_environment(viewer);
-	const bool lit = gi && PhysXGIEffect::has_world(get_world_3d().is_valid() ? get_world_3d()->get_instance_id() : ObjectID());
+	const ObjectID world_id = get_world_3d().is_valid() ? get_world_3d()->get_instance_id() : ObjectID();
+	const bool lit = gi && PhysXGIEffect::has_world(world_id);
 	if (source.is_valid() && (environment.is_null() || environment_source != source->get_instance_id() || environment_gi != lit)) {
 		environment = source->duplicate();
 		environment->set_tonemapper(Environment::TONE_MAPPER_LINEAR);
@@ -225,7 +226,7 @@ void PhysXMirror3D::_pre_draw() {
 		camera->set_environment(environment);
 		TypedArray<CompositorEffect> effects;
 		if (lit) {
-			effects.push_back(PhysXGIEffect::get_shared());
+			effects.push_back(PhysXGIEffect::get_shared(world_id));
 			effects.push_back(PhysXGIEffect::get_shared_capture());
 		}
 		compositor->set_compositor_effects(effects);

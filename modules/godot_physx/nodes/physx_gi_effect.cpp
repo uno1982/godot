@@ -66,7 +66,11 @@ uint64_t PhysXGIEffect::debug_stat_serial = 0;
 
 namespace {
 
-Ref<PhysXGIEffect> shared_effect;
+HashMap<ObjectID, Ref<PhysXGIEffect>> shared_effects; // per world, under PhysXGIEffect::mutex
+// The last world's effect after its PXTGI3D left (hidden, moved, its editor tab closed): kept so that coming back
+// doesn't build the shaders again or start the cache cold; another world takes it over (its cache cleared). Under the
+// mutex.
+Ref<PhysXGIEffect> parked_effect;
 Ref<PhysXGICaptureEffect> shared_capture;
 
 // The frame's camera, shared by every pass at binding 9, and the view-space helpers. Positions are rebuilt from depth
@@ -1441,7 +1445,7 @@ vec3 sample_emissive_resampled(vec3 x, vec3 n, vec2 xi, float pick, float p_choo
 }
 )";
 
-const char *SHADERS[8] = {
+const char *SHADERS[9] = {
 	// PASS_TRACE: a few rays per texel from the surface, cosine-weighted about its normal, marched against the depth
 	// buffer; a hit takes the light that point had on last frame's image. Stores the hits' light / rays (so,
 	// premultiplied) and the fraction of rays that hit: misses are left to Godot's own ambient light.
@@ -2586,9 +2590,28 @@ void main() {
 	imageStore(light_out, px, round_hits(weights > 1e-6 ? sum / weights : c));
 }
 )",
+	// PASS_CLEAR: no GI in a view PXTGI can't trace (an orthogonal camera): both GI buffers zero, as the surfaces
+	// still read them.
+	R"(
+#[compute]
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+@COMMON@
+layout(rgba16f, set = 0, binding = 0) uniform restrict writeonly image2D ambient_out;
+layout(rgba16f, set = 0, binding = 1) uniform restrict writeonly image2D reflection_out;
+
+void main() {
+	const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(px, imageSize(ambient_out)))) {
+		return;
+	}
+	imageStore(ambient_out, px, vec4(0.0));
+	imageStore(reflection_out, px, vec4(0.0));
+}
+)",
 };
 
-const char *PASS_NAMES[8] = { "trace", "temporal", "atrous", "reflect", "reflect temporal", "cache", "resolve", "reflect filter" };
+const char *PASS_NAMES[9] = { "trace", "temporal", "atrous", "reflect", "reflect temporal", "cache", "resolve", "reflect filter", "clear" };
 
 struct FrameData {
 	float view_to_world[16];
@@ -2744,22 +2767,53 @@ void PhysXGIEffect::detach_world(const ObjectID &p_world) {
 		return;
 	}
 	worlds.erase(p_world);
-	PhysXCompositorEffects::uninstall(p_world, get_shared());
+	Ref<PhysXGIEffect> effect;
+	{
+		MutexLock lock(mutex);
+		Ref<PhysXGIEffect> *e = shared_effects.getptr(p_world);
+		if (e != nullptr) {
+			effect = *e;
+			shared_effects.erase(p_world);
+		}
+	}
+	if (effect.is_valid()) {
+		PhysXCompositorEffects::uninstall(p_world, effect);
+	}
 	PhysXCompositorEffects::uninstall(p_world, get_shared_capture());
+	if (effect.is_valid()) {
+		Ref<PhysXGIEffect> replaced;
+		{
+			MutexLock lock(mutex);
+			replaced = parked_effect;
+			parked_effect = effect;
+		}
+		// replaced goes here, outside the lock (its destructor waits on the render thread)
+	}
 }
 
 void PhysXGIEffect::install(World3D *p_world, Camera3D *p_camera) {
 	ERR_FAIL_NULL(p_world);
 	ERR_FAIL_COND(!worlds.has(p_world->get_instance_id()));
-	PhysXCompositorEffects::install(p_world, p_camera, get_shared(), PhysXCompositorEffects::ORDER_GI);
+	PhysXCompositorEffects::install(p_world, p_camera, get_shared(p_world->get_instance_id()), PhysXCompositorEffects::ORDER_GI);
 	PhysXCompositorEffects::install(p_world, p_camera, get_shared_capture(), PhysXCompositorEffects::ORDER_GI_CAPTURE);
 }
 
-Ref<PhysXGIEffect> PhysXGIEffect::get_shared() {
-	if (shared_effect.is_null()) {
-		shared_effect.instantiate();
+Ref<PhysXGIEffect> PhysXGIEffect::get_shared(const ObjectID &p_world) {
+	MutexLock lock(mutex);
+	Ref<PhysXGIEffect> &effect = shared_effects[p_world];
+	if (effect.is_null() && parked_effect.is_valid()) {
+		effect = parked_effect;
+		parked_effect.unref();
+		if (effect->world != p_world) {
+			effect->world = p_world;
+			effect->reassigned++;
+		}
 	}
-	return shared_effect;
+	if (effect.is_null()) {
+		effect.instantiate();
+		effect->world = p_world;
+	}
+	return effect;
 }
 
 Ref<CompositorEffect> PhysXGIEffect::get_shared_capture() {
@@ -2770,7 +2824,17 @@ Ref<CompositorEffect> PhysXGIEffect::get_shared_capture() {
 }
 
 void PhysXGIEffect::free_shared() {
-	shared_effect.unref();
+	HashMap<ObjectID, Ref<PhysXGIEffect>> effects;
+	Ref<PhysXGIEffect> parked;
+	{
+		MutexLock lock(mutex);
+		effects = shared_effects;
+		shared_effects.clear();
+		parked = parked_effect;
+		parked_effect.unref();
+	}
+	effects.clear(); // outside the lock: the last reference frees on the render thread
+	parked.unref();
 	shared_capture.unref();
 }
 
@@ -3003,22 +3067,48 @@ void PhysXGIEffect::_dispatch(RenderingDevice *p_rd, int p_pass, const Vector<RD
 }
 
 void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data) {
-	Snapshot s;
-	{
-		MutexLock lock(mutex);
-		if (settings.is_empty()) {
-			return;
-		}
-		s = settings.begin()->value;
-	}
 	if (p_render_data == nullptr) {
 		return;
+	}
+	// A viewport whose environment has SDFGI off doesn't read the GI buffers: nothing to draw for it.
+	const RID frame_env = p_render_data->get_environment();
+	if (frame_env.is_null() || !RendererSceneRenderRD::get_singleton()->environment_get_sdfgi_enabled(frame_env)) {
+		return;
+	}
+	Snapshot s;
+	uint32_t reassign = 0;
+	{
+		MutexLock lock(mutex);
+		reassign = reassigned;
+		const Snapshot *found = nullptr;
+		for (const KeyValue<ObjectID, Snapshot> &E : settings) {
+			if (E.value.world == world) {
+				found = &E.value;
+				break;
+			}
+		}
+		if (found == nullptr) {
+			return;
+		}
+		s = *found;
 	}
 	RenderSceneBuffersRD *buffers = Object::cast_to<RenderSceneBuffersRD>(p_render_data->get_render_scene_buffers().ptr());
 	const RenderSceneData *scene = p_render_data->get_render_scene_data();
 	RenderingDevice *rd = RenderingServer::get_singleton()->get_rendering_device();
-	if (buffers == nullptr || scene == nullptr || rd == nullptr || !_ensure(rd)) {
+	if (buffers == nullptr || scene == nullptr || rd == nullptr) {
 		return;
+	}
+	if (!_ensure(rd)) {
+		return;
+	}
+	if (reassign != reassigned_seen) {
+		reassigned_seen = reassign;
+		// Another world's cache and shapes: start over.
+		rd->buffer_clear(cache_keys, 0, CACHE_SLOTS * sizeof(uint32_t));
+		rd->buffer_clear(cache_cells, 0, CACHE_SLOTS * 5 * 4 * sizeof(float));
+		primitives_uploaded = UINT64_MAX;
+		geometry_uploaded = UINT64_MAX;
+		dynamic_uploaded = UINT64_MAX;
 	}
 	static const StringName gi_scope = "rbgi", ambient_name = "ambient", reflection_name = "reflection";
 	static const StringName clustered_scope = "forward_clustered", normal_name = "normal_roughness";
@@ -3052,6 +3142,19 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 	const RID depth = buffers->get_depth_texture();
 	const RD::TextureFormat out_format = rd->texture_get_format(ambient);
 	const Size2i out_size(out_format.width, out_format.height);
+	// Depth is turned into distance, and pixels into rays, as a perspective camera's: an orthogonal view gets no GI
+	// (its buffers cleared, as the surfaces still read them).
+	if (scene->get_cam_projection().is_orthogonal()) {
+		if (!warned_orthogonal) {
+			warned_orthogonal = true;
+			WARN_PRINT("PXTGI3D: orthogonal cameras aren't supported; their views get no PXTGI light.");
+		}
+		Vector<RD::Uniform> uniforms;
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 0, ambient));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, reflection));
+		_dispatch(rd, PASS_CLEAR, uniforms, out_size, nullptr, 0);
+		return;
+	}
 	// This viewport's targets and history.
 	static const StringName view_scope = "pxtgi";
 	Ref<PhysXGIView> view = buffers->has_custom_data(view_scope) ? Ref<PhysXGIView>(buffers->get_custom_data(view_scope)) : Ref<PhysXGIView>();

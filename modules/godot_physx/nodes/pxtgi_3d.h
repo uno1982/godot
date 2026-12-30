@@ -79,6 +79,7 @@ class PXTGI3D : public Node3D {
 	int emissive_candidates = 6;
 	int reflection_mode = 2;
 	float reflection_cutoff = 0.5f;
+	float reflection_distance = 60.0f;
 	ObjectID attached_world;
 
 	// The collision shapes found in the scene (rescanned now and then), each with its body's albedo and emission;
@@ -281,6 +282,8 @@ public:
 	int get_reflection_mode() const { return reflection_mode; }
 	void set_reflection_roughness_cutoff(float p_value) { reflection_cutoff = CLAMP(p_value, 0.0f, 1.0f); }
 	float get_reflection_roughness_cutoff() const { return reflection_cutoff; }
+	void set_reflection_distance(float p_value) { reflection_distance = MAX(p_value, 0.1f); }
+	float get_reflection_distance() const { return reflection_distance; }
 	void set_debug(int p_value) { debug = p_value; }
 	int get_debug() const { return debug; }
 	void set_debug_view(int p_value);

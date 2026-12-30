@@ -2588,6 +2588,7 @@ void PXTGI3D::_publish() {
 	s.emissive_candidates = emissive_candidates;
 	s.reflection_mode = reflection_mode;
 	s.reflection_cutoff = reflection_cutoff;
+	s.reflection_distance = reflection_distance;
 
 	_update_primitives(s);
 	const Camera3D *camera = get_viewport() ? get_viewport()->get_camera_3d() : nullptr;
@@ -2915,6 +2916,8 @@ void PXTGI3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_reflection_mode"), &PXTGI3D::get_reflection_mode);
 	ClassDB::bind_method(D_METHOD("set_reflection_roughness_cutoff", "roughness"), &PXTGI3D::set_reflection_roughness_cutoff);
 	ClassDB::bind_method(D_METHOD("get_reflection_roughness_cutoff"), &PXTGI3D::get_reflection_roughness_cutoff);
+	ClassDB::bind_method(D_METHOD("set_reflection_distance", "distance"), &PXTGI3D::set_reflection_distance);
+	ClassDB::bind_method(D_METHOD("get_reflection_distance"), &PXTGI3D::get_reflection_distance);
 	ClassDB::bind_method(D_METHOD("set_debug", "mode"), &PXTGI3D::set_debug);
 	ClassDB::bind_method(D_METHOD("get_debug"), &PXTGI3D::get_debug);
 	ClassDB::bind_method(D_METHOD("set_debug_view", "view"), &PXTGI3D::set_debug_view);
@@ -2933,6 +2936,7 @@ void PXTGI3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "multi_bounce"), "set_multi_bounce", "get_multi_bounce");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "reflection_mode", PROPERTY_HINT_ENUM, "Godot,Screen Space,Traced,Traced + Probes"), "set_reflection_mode", "get_reflection_mode");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "reflection_roughness_cutoff", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_reflection_roughness_cutoff", "get_reflection_roughness_cutoff");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "reflection_distance", PROPERTY_HINT_RANGE, "1,200,0.5,or_greater,suffix:m"), "set_reflection_distance", "get_reflection_distance");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "debug", PROPERTY_HINT_ENUM, "Off,Last Frame,Round Trip,World Only,World Hits,World Position"), "set_debug", "get_debug");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "debug_view", PROPERTY_HINT_ENUM, "Off,Rays,Cache,Stats"), "set_debug_view", "get_debug_view");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "debug_point"), "set_debug_point", "get_debug_point");

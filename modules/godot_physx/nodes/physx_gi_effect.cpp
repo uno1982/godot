@@ -131,7 +131,7 @@ layout(set = 0, binding = 9, std140) uniform Frame {
 	vec4 src_offset[8];
 	vec4 src_capture[8];
 	ivec4 srcs; // x: count
-	vec4 src_border; // x: the atlas maps' border, y: the scale inside it, z: the roughest level
+	vec4 src_border; // x: the atlas maps' border, y: the scale inside it, z: the roughest level, w: how far a reflection ray goes against the collision shapes
 	// The traced skinned meshes' world bounds (a little grown): a reflection doesn't take what the screen shows inside
 	// them (the side of a character the camera sees), but traces the mesh.
 	vec4 traced_lo[8];
@@ -2100,7 +2100,7 @@ void main() {
 		}
 	}
 	if (!found && int(f.reflect.x) >= 2 && f.counts.x > 0) {
-		float far = 60.0;
+		float far = f.src_border.w;
 		vec3 wn;
 		int hit = trace_world(world_origin, world_dir, far, wn);
 		if (hit >= 0) {
@@ -3355,6 +3355,7 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 	mesh_walk = s.mesh_walk;
 	data.reflect[0] = (float)s.reflection_mode;
 	data.reflect[1] = s.reflection_cutoff;
+	data.src_border[3] = s.reflection_distance;
 	data.reflect[2] = (float)s.emissive_count;
 	data.reflect[3] = s.light_changed ? 1.0f : 0.0f;
 	float running = 0.0f;

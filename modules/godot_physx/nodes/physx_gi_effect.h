@@ -172,6 +172,7 @@ public:
 		bool light_changed = false; // the light sources just changed: the radiance cache follows quickly
 		int reflection_mode = 2; // 0: Godot's own, 1: screen space, 2: screen space then the collision shapes, 3: and the probes
 		float reflection_cutoff = 0.5f; // rougher surfaces keep Godot's reflection (probes, sky)
+		float reflection_distance = 60.0f; // how far a reflection ray goes against the collision shapes
 		// Reflection probes that override the GI buffers inside their box (Godot's scene shader replaces them there):
 		// world-to-local, the inner half extents where the override is whole, what they override (1 ambient, 2
 		// reflections).

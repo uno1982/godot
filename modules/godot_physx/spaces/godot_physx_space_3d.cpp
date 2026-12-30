@@ -812,6 +812,73 @@ void GodotPhysXSpace3D::_rebuild_area_force_bodies() {
 	}
 }
 
+// One override (gravity or a damping) combined as Godot Physics does: from the highest priority down, COMBINE adds,
+// REPLACE replaces and stops, COMBINE_REPLACE adds and stops, REPLACE_COMBINE replaces and goes on; the space's default
+// is added when nothing stopped.
+template <typename T>
+static void combine_override(PS3DE::AreaSpaceOverrideMode p_mode, const T &p_value, T &r_total, bool &r_done) {
+	switch (p_mode) {
+		case PS3DE::AREA_SPACE_OVERRIDE_COMBINE:
+		case PS3DE::AREA_SPACE_OVERRIDE_COMBINE_REPLACE:
+			r_total += p_value;
+			r_done = p_mode == PS3DE::AREA_SPACE_OVERRIDE_COMBINE_REPLACE;
+			break;
+		case PS3DE::AREA_SPACE_OVERRIDE_REPLACE:
+		case PS3DE::AREA_SPACE_OVERRIDE_REPLACE_COMBINE:
+			r_total = p_value;
+			r_done = p_mode == PS3DE::AREA_SPACE_OVERRIDE_REPLACE;
+			break;
+		default:
+			break;
+	}
+}
+
+// Gravity, damping and wind at p_pos from the overriding areas in p_areas (sorted by priority, lowest first).
+void GodotPhysXSpace3D::_combine_areas(const LocalVector<GodotPhysXArea3D *> &p_areas, const Vector3 &p_pos, Vector3 &r_gravity, real_t &r_linear_damp, real_t &r_angular_damp, Vector3 &r_wind) const {
+	r_gravity = Vector3();
+	r_linear_damp = 0.0;
+	r_angular_damp = 0.0;
+	r_wind = Vector3();
+	bool gravity_done = false;
+	bool linear_done = false;
+	bool angular_done = false;
+	for (int i = (int)p_areas.size() - 1; i >= 0; i--) {
+		const GodotPhysXArea3D *area = p_areas[i];
+		if (!gravity_done && area->get_gravity_mode() != PS3DE::AREA_SPACE_OVERRIDE_DISABLED) {
+			combine_override(area->get_gravity_mode(), area->gravity_at(p_pos), r_gravity, gravity_done);
+		}
+		if (!linear_done) {
+			combine_override(area->get_linear_damp_mode(), area->get_linear_damp_value(), r_linear_damp, linear_done);
+		}
+		if (!angular_done) {
+			combine_override(area->get_angular_damp_mode(), area->get_angular_damp_value(), r_angular_damp, angular_done);
+		}
+		r_wind += area->wind_at(p_pos);
+	}
+	if (!gravity_done) {
+		r_gravity += gravity;
+	}
+	if (!linear_done) {
+		r_linear_damp += default_linear_damp;
+	}
+	if (!angular_done) {
+		r_angular_damp += default_angular_damp;
+	}
+}
+
+Vector3 GodotPhysXSpace3D::get_body_total_gravity(const GodotPhysXBody3D *p_body) const {
+	HashMap<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>>::ConstIterator it = area_force_bodies.find(const_cast<GodotPhysXBody3D *>(p_body));
+	if (!it) {
+		return gravity * p_body->get_gravity_scale();
+	}
+	Vector3 grav;
+	real_t lin_damp;
+	real_t ang_damp;
+	Vector3 wind;
+	_combine_areas(it->value, p_body->get_transform().origin, grav, lin_damp, ang_damp, wind);
+	return grav * p_body->get_gravity_scale();
+}
+
 void GodotPhysXSpace3D::_apply_area_overrides() {
 	if (area_forces_dirty) {
 		_rebuild_area_force_bodies();
@@ -828,9 +895,6 @@ void GodotPhysXSpace3D::_apply_area_overrides() {
 			if (body->get_mode() != PS3DE::BODY_MODE_RIGID && body->get_mode() != PS3DE::BODY_MODE_RIGID_LINEAR) {
 				continue;
 			}
-			if (body->is_omitting_force_integration()) {
-				continue; // the node's own callback is the only force source
-			}
 		}
 		const LocalVector<GodotPhysXArea3D *> &list = E.value;
 
@@ -838,51 +902,11 @@ void GodotPhysXSpace3D::_apply_area_overrides() {
 		const real_t mass = MAX(body->get_mass(), (real_t)0.0001);
 		const real_t gravity_scale = body->get_gravity_scale();
 
-		// Areas build on the space's defaults: COMBINE adds, REPLACE replaces.
-		Vector3 grav = gravity;
-		real_t lin_damp = default_linear_damp;
-		real_t ang_damp = default_angular_damp;
+		Vector3 grav;
+		real_t lin_damp = 0.0;
+		real_t ang_damp = 0.0;
 		Vector3 wind;
-
-		for (GodotPhysXArea3D *area : list) {
-			switch (area->get_gravity_mode()) {
-				case PS3DE::AREA_SPACE_OVERRIDE_COMBINE:
-				case PS3DE::AREA_SPACE_OVERRIDE_COMBINE_REPLACE:
-					grav += area->gravity_at(pos);
-					break;
-				case PS3DE::AREA_SPACE_OVERRIDE_REPLACE:
-				case PS3DE::AREA_SPACE_OVERRIDE_REPLACE_COMBINE:
-					grav = area->gravity_at(pos);
-					break;
-				default:
-					break;
-			}
-			switch (area->get_linear_damp_mode()) {
-				case PS3DE::AREA_SPACE_OVERRIDE_COMBINE:
-				case PS3DE::AREA_SPACE_OVERRIDE_COMBINE_REPLACE:
-					lin_damp += area->get_linear_damp_value();
-					break;
-				case PS3DE::AREA_SPACE_OVERRIDE_REPLACE:
-				case PS3DE::AREA_SPACE_OVERRIDE_REPLACE_COMBINE:
-					lin_damp = area->get_linear_damp_value();
-					break;
-				default:
-					break;
-			}
-			switch (area->get_angular_damp_mode()) {
-				case PS3DE::AREA_SPACE_OVERRIDE_COMBINE:
-				case PS3DE::AREA_SPACE_OVERRIDE_COMBINE_REPLACE:
-					ang_damp += area->get_angular_damp_value();
-					break;
-				case PS3DE::AREA_SPACE_OVERRIDE_REPLACE:
-				case PS3DE::AREA_SPACE_OVERRIDE_REPLACE_COMBINE:
-					ang_damp = area->get_angular_damp_value();
-					break;
-				default:
-					break;
-			}
-			wind += area->wind_at(pos);
-		}
+		_combine_areas(list, pos, grav, lin_damp, ang_damp, wind);
 
 		if (vehicle) {
 			// A vehicle applies its gravity and wind itself, and keeps its own damping (its handling is tuned).
@@ -894,6 +918,11 @@ void GodotPhysXSpace3D::_apply_area_overrides() {
 		// world default, or nothing at gravity_scale 0), times its gravity
 		// scale, plus wind, as a force; the damping goes to the body's own
 		// solver damping, combined with its own per its modes.
+		if (body->is_omitting_force_integration()) {
+			// The node's own callback is the only force source: it reads the damping (and gravity) from its state.
+			body->set_area_damping(lin_damp, ang_damp);
+			continue;
+		}
 		const Vector3 builtin = gravity_scale == 0.0 ? Vector3() : gravity;
 		body->apply_gravity_delta((grav * gravity_scale - builtin) * mass + wind);
 		body->set_area_damping(lin_damp, ang_damp);

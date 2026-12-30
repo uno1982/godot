@@ -54,7 +54,7 @@ using namespace physx;
 
 Vector3 GodotPhysXDirectBodyState3D::get_total_gravity() const {
 	GodotPhysXSpace3D *sp = body->get_space();
-	return sp ? sp->get_gravity() * body->get_gravity_scale() : Vector3();
+	return sp ? sp->get_body_total_gravity(body) : Vector3();
 }
 
 real_t GodotPhysXDirectBodyState3D::get_total_linear_damp() const {

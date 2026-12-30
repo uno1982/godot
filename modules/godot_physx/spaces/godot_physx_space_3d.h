@@ -168,6 +168,8 @@ public:
 	physx::PxMaterial *get_default_material() const { return default_material; }
 	real_t get_last_step() const { return last_step; }
 	Vector3 get_gravity() const { return gravity; }
+	// Gravity on p_body from the space and the areas it overlaps, times its gravity scale (as its direct state reports it).
+	Vector3 get_body_total_gravity(const GodotPhysXBody3D *p_body) const;
 
 	// Mass-normalized kinetic-energy threshold below which PhysX may sleep a body.
 	real_t get_sleep_energy_threshold() const {
@@ -293,6 +295,7 @@ private:
 
 	// Apply each area's gravity/damp/wind overrides to the bodies it contains.
 	void _apply_area_overrides();
+	void _combine_areas(const LocalVector<GodotPhysXArea3D *> &p_areas, const Vector3 &p_pos, Vector3 &r_gravity, real_t &r_linear_damp, real_t &r_angular_damp, Vector3 &r_wind) const;
 	void _rebuild_area_force_bodies();
 	// Push dynamic bodies standing on separation rays out of what the rays touch.
 	void _apply_separation_rays(real_t p_step);

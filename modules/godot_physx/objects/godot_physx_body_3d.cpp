@@ -802,17 +802,11 @@ void GodotPhysXBody3D::_apply_filter_data() {
 }
 
 real_t GodotPhysXBody3D::get_total_linear_damp() const {
-	if (omit_force_integration) {
-		return 0.0;
-	}
 	const real_t total = linear_damp_mode == PS3DE::BODY_DAMP_MODE_REPLACE ? linear_damp : area_linear_damp + linear_damp;
 	return MAX(total, (real_t)0.0);
 }
 
 real_t GodotPhysXBody3D::get_total_angular_damp() const {
-	if (omit_force_integration) {
-		return 0.0;
-	}
 	const real_t total = angular_damp_mode == PS3DE::BODY_DAMP_MODE_REPLACE ? angular_damp : area_angular_damp + angular_damp;
 	return MAX(total, (real_t)0.0);
 }
@@ -831,10 +825,10 @@ void GodotPhysXBody3D::_apply_damping() {
 		return;
 	}
 	if (PxRigidBody *rb = px_actor->is<PxRigidBody>()) {
-		// A body integrating its own forces must not also be damped by the
-		// solver (get_total_*_damp() are 0 then).
-		rb->setLinearDamping((PxReal)get_total_linear_damp());
-		rb->setAngularDamping((PxReal)get_total_angular_damp());
+		// A body integrating its own forces must not also be damped by the solver: its callback reads the totals
+		// and applies them itself.
+		rb->setLinearDamping(omit_force_integration ? 0.0f : (PxReal)get_total_linear_damp());
+		rb->setAngularDamping(omit_force_integration ? 0.0f : (PxReal)get_total_angular_damp());
 	}
 }
 

@@ -38,7 +38,7 @@
 			<return type="Transform3D" />
 			<param index="0" name="joint" type="RID" />
 			<description>
-				Returns the pose the joint's drives pull toward (see [method joint_set_drive_target]); until one is set, the pose a Generic6DOF joint's spring equilibrium points make.
+				Returns the pose the joint's drives pull toward (see [method joint_set_drive_target]); until one is set, the pose a Generic6DOF joint's spring equilibrium points and angular target rotation make.
 			</description>
 		</method>
 		<method name="joint_get_linear_spring_force_limit" qualifiers="static">
@@ -86,7 +86,7 @@
 			<param index="1" name="target" type="Transform3D" />
 			<param index="2" name="delta" type="float" default="0.0" />
 			<description>
-				Sets the pose the joint's drives pull toward: body B's joint frame relative to body A's (identity is the pose the joint was made in). The rotation is what [method joint_set_slerp_drive] and the 6DOF angular springs turn toward, the origin where the 6DOF linear springs pull. Only the target moves, nothing else about the joint is rewritten, so it's cheap enough to call for every bone every physics frame. It replaces a Generic6DOF joint's spring equilibrium points until one of those is changed.
+				Sets the pose the joint's drives pull toward: body B's joint frame relative to body A's (identity is the pose the joint was made in). The rotation is what [method joint_set_slerp_drive] and the 6DOF angular springs turn toward, the origin where the 6DOF linear springs pull. Only the target moves, nothing else about the joint is rewritten, so it's cheap enough to call for every bone every physics frame. It replaces a Generic6DOF joint's spring equilibrium points and its angular target rotation ([method Generic6DOFJoint3D.set_angular_target_rotation]) until one of those is changed.
 				With [param delta] above zero, the time since the previous target (the physics frame's delta when it's set every frame), the drives also move at the target's own velocity, worked out from the two targets: the drive's damping then holds the body to the moving target rather than toward standing still, so it follows an animation instead of trailing it. A running motor keeps its axis. Without [param delta] the target's velocity is zero.
 			</description>
 		</method>

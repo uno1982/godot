@@ -179,6 +179,8 @@ void PhysXCloth3D::_destroy() {
 		set_base(RID());
 		RenderingServer::get_singleton()->free_rid(mesh);
 		mesh = RID();
+		surface_vertex_count = -1;
+		surface_indices.clear();
 	}
 	if (collision_sphere.is_valid()) {
 		PhysicsServer3D::get_singleton()->free_rid(collision_sphere);
@@ -377,6 +379,28 @@ void PhysXCloth3D::_step(double p_delta) {
 	_update_mesh();
 }
 
+void PhysXCloth3D::_push_surface() {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	Array arrays;
+	arrays.resize(RSE::ARRAY_MAX);
+	arrays[RSE::ARRAY_VERTEX] = render_verts;
+	arrays[RSE::ARRAY_NORMAL] = render_normals;
+	arrays[RSE::ARRAY_INDEX] = render_indices;
+	// The same vertices and triangles as the surface already holds: only its vertex data changes, written in place
+	// (rebuilding it every tick freed and allocated its GPU buffers each time).
+	if (surface_vertex_count == render_verts.size() && surface_indices == render_indices) {
+		RenderingServerTypes::SurfaceData sd;
+		if (rs->mesh_create_surface_data_from_arrays(&sd, RSE::PRIMITIVE_TRIANGLES, arrays) == OK) {
+			rs->mesh_surface_update_vertex_region(mesh, 0, 0, sd.vertex_data);
+			return;
+		}
+	}
+	rs->mesh_clear(mesh);
+	rs->mesh_add_surface_from_arrays(mesh, RSE::PRIMITIVE_TRIANGLES, arrays);
+	surface_vertex_count = render_verts.size();
+	surface_indices = render_indices;
+}
+
 void PhysXCloth3D::_update_gpu_mesh() {
 	GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
 	if (!server || gpu_cloth.is_null() || mesh.is_null()) {
@@ -389,8 +413,9 @@ void PhysXCloth3D::_update_gpu_mesh() {
 		return; // unchanged
 	}
 	RenderingServer *rs = RenderingServer::get_singleton();
-	rs->mesh_clear(mesh);
 	if (tris == 0 || wpos.size() < 3) {
+		rs->mesh_clear(mesh);
+		surface_vertex_count = -1;
 		return;
 	}
 
@@ -421,12 +446,7 @@ void PhysXCloth3D::_update_gpu_mesh() {
 		nw[i] = nw[i].normalized();
 	}
 
-	Array arrays;
-	arrays.resize(RSE::ARRAY_MAX);
-	arrays[RSE::ARRAY_VERTEX] = render_verts;
-	arrays[RSE::ARRAY_NORMAL] = render_normals;
-	arrays[RSE::ARRAY_INDEX] = render_indices;
-	rs->mesh_add_surface_from_arrays(mesh, RSE::PRIMITIVE_TRIANGLES, arrays);
+	_push_surface();
 
 	AABB box(render_verts[0], Vector3());
 	for (int i = 1; i < n; i++) {
@@ -508,12 +528,13 @@ void PhysXCloth3D::_update_mesh() {
 		return;
 	}
 	RenderingServer *rs = RenderingServer::get_singleton();
-	rs->mesh_clear(mesh);
 
 	const LocalVector<Vector3> &wpos = solver.get_positions();
 	const LocalVector<int> &tri = solver.get_indices();
 	const int n = wpos.size();
 	if (n < 3 || tri.size() < 3) {
+		rs->mesh_clear(mesh);
+		surface_vertex_count = -1;
 		return;
 	}
 
@@ -544,12 +565,7 @@ void PhysXCloth3D::_update_mesh() {
 		nw[i] = nw[i].normalized();
 	}
 
-	Array arrays;
-	arrays.resize(RSE::ARRAY_MAX);
-	arrays[RSE::ARRAY_VERTEX] = render_verts;
-	arrays[RSE::ARRAY_NORMAL] = render_normals;
-	arrays[RSE::ARRAY_INDEX] = render_indices;
-	rs->mesh_add_surface_from_arrays(mesh, RSE::PRIMITIVE_TRIANGLES, arrays);
+	_push_surface();
 
 	AABB box(render_verts[0], Vector3());
 	for (int i = 1; i < n; i++) {

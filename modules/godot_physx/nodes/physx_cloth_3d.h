@@ -114,6 +114,9 @@ private:
 	PackedVector3Array render_verts;
 	PackedVector3Array render_normals;
 	PackedInt32Array render_indices;
+	// What the drawn surface was built with: while both stay the same, a tick only rewrites its vertex data.
+	int surface_vertex_count = -1;
+	PackedInt32Array surface_indices;
 
 	RID collision_sphere; // PhysicsServer sphere shape reused for the collision pass
 
@@ -130,6 +133,7 @@ private:
 	void _apply_friction();
 	void _update_mesh(); // CPU: from the solver
 	void _update_gpu_mesh(); // GPU: from the server readback
+	void _push_surface(); // the render arrays to the drawn mesh
 	Vector3 _sample_wind(double p_delta);
 
 	static bool _gpu_available();

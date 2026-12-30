@@ -241,6 +241,8 @@ public:
 	virtual uint32_t body_get_collision_layer(RID p_body) const override;
 	virtual void body_set_collision_mask(RID p_body, uint32_t p_mask) override;
 	virtual uint32_t body_get_collision_mask(RID p_body) const override;
+	virtual void body_set_collision_priority(RID p_body, real_t p_priority) override;
+	virtual real_t body_get_collision_priority(RID p_body) const override;
 
 	virtual void body_set_enable_continuous_collision_detection(RID p_body, bool p_enable) override;
 	virtual bool body_is_continuous_collision_detection_enabled(RID p_body) const override;

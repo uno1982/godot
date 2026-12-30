@@ -1293,8 +1293,17 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const PS3DT::
 	const PxShape *rec_shape = nullptr;
 	int rec_local = 0;
 
+	// Each body's push is weighted by its collision priority over the average of all it overlaps, as in Godot Physics
+	// and Jolt: out of a high-priority body first, giving way to a low-priority one.
+	const auto priority_of = [](const PxRigidActor *p_actor) -> PxReal {
+		const GodotPhysXBody3D *other = actor_body(p_actor);
+		return other ? (PxReal)other->get_collision_priority() : 1.0f;
+	};
+
 	for (int iter = 0; iter < 4; iter++) {
 		PxVec3 iter_recover(0.0f);
+		PxReal priority_sum = 0.0f;
+		int push_count = 0;
 		bool any = false;
 		for (int i = 0; i < shape_count; i++) {
 			const GodotPhysXBody3D::ShapeRef *sr = p_body->get_shape_ref(i);
@@ -1308,7 +1317,10 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const PS3DT::
 				PxReal amount;
 				if (px_scene->raycast(ray.origin, ray.dir, ray.length, rh, PxHitFlag::ePOSITION | PxHitFlag::eNORMAL, fd, &filter) &&
 						rh.hasBlock && separation_ray_push(ray, rh.block, push_dir, amount)) {
-					iter_recover += push_dir * amount;
+					const PxReal priority = priority_of(rh.block.actor);
+					iter_recover += push_dir * (amount * priority);
+					priority_sum += priority;
+					push_count++;
 					any = true;
 					if (iter == 0 && amount > rec_depth) {
 						rec_depth = amount;
@@ -1340,7 +1352,10 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const PS3DT::
 					if (skip_one_sided_overlap(h.actor, h.shape, depth, dir, motion_dir, sg.geom.any(), pose)) {
 						continue;
 					}
-					iter_recover += dir * (depth + margin);
+					const PxReal priority = priority_of(h.actor);
+					iter_recover += dir * ((depth + margin) * priority);
+					priority_sum += priority;
+					push_count++;
 					any = true;
 					if (iter == 0 && depth > rec_depth) {
 						rec_depth = depth;
@@ -1356,7 +1371,8 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const PS3DT::
 		if (!any) {
 			break;
 		}
-		recover += iter_recover * 0.4f;
+		const PxReal average_priority = PxMax(priority_sum / (PxReal)push_count, (PxReal)CMP_EPSILON);
+		recover += iter_recover * (0.4f / average_priority);
 	}
 
 	const PxVec3 recover_motion = recover;

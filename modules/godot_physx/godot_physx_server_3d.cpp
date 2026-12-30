@@ -575,6 +575,18 @@ uint32_t GodotPhysXServer3D::body_get_collision_mask(RID p_body) const {
 	return body->get_collision_mask();
 }
 
+void GodotPhysXServer3D::body_set_collision_priority(RID p_body, real_t p_priority) {
+	GodotPhysXBody3D *body = body_owner.get_or_null(p_body);
+	ERR_FAIL_NULL(body);
+	body->set_collision_priority(p_priority);
+}
+
+real_t GodotPhysXServer3D::body_get_collision_priority(RID p_body) const {
+	GodotPhysXBody3D *body = body_owner.get_or_null(p_body);
+	ERR_FAIL_NULL_V(body, 0.0);
+	return body->get_collision_priority();
+}
+
 void GodotPhysXServer3D::body_set_enable_continuous_collision_detection(RID p_body, bool p_enable) {
 	GodotPhysXBody3D *body = body_owner.get_or_null(p_body);
 	ERR_FAIL_NULL(body);

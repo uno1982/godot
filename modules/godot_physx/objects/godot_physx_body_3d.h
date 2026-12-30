@@ -130,6 +130,8 @@ private:
 	Vector3 constant_torque;
 	uint32_t collision_layer = 1;
 	uint32_t collision_mask = 1;
+	// How hard a body moved with test_body_motion() is pushed out of this one, against the others it overlaps.
+	real_t collision_priority = 1.0;
 	uint32_t axis_lock = 0; // PS3DE::BodyAxis bitmask
 	bool ccd = false;
 	bool ray_pickable = true; // input_ray_pickable: hit by the viewport's picking ray
@@ -266,6 +268,8 @@ public:
 	uint32_t get_collision_layer() const { return collision_layer; }
 	void set_collision_mask(uint32_t p_mask);
 	uint32_t get_collision_mask() const { return collision_mask; }
+	void set_collision_priority(real_t p_priority) { collision_priority = p_priority; }
+	real_t get_collision_priority() const { return collision_priority; }
 
 	void set_ccd(bool p_enable);
 	bool is_ccd_enabled() const { return ccd; }

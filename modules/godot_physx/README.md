@@ -558,6 +558,18 @@ multiple bounces.
   physics playground (2,000 boxes being blown apart) about 2 ms with
   `rays_per_texel` `2`. `rays_per_texel` and `world_ray_distance` trade
   quality for speed.
+- PXTGI writes Godot's GI buffers at the size Godot keeps them: full size by
+  default, half with the project setting
+  `rendering/global_illumination/gi/use_half_resolution`. At half size the last
+  pass, which writes them, takes 0.07 ms instead of 0.20–0.24 ms at 1920×1080
+  (the rest is traced at a quarter and half size either way): the frame's GPU
+  time goes from 1.33 to 1.21 ms in the Cornell box demo and from 1.65 to
+  1.45 ms in the reflections demo (RTX 5070). The saving grows with the
+  screen's size: that pass works per pixel. The bounce light and reflections
+  look the same; the cost is a thin line of light along the edges of objects
+  in front of lit surfaces, where Godot's upscale takes light from the other
+  side of the edge. Godot reads a half-size GI buffer the same way for VoxelGI
+  and SDFGI, so they show the same line.
 - `emissive_candidates` (default `6`) steadies the light from emissives: each
   point weighs that many and traces one, so light beside a strip doesn't crawl
   in a scene with many of them. More is steadier and costs a little more of the

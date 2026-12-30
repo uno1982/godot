@@ -418,7 +418,7 @@ void MPMFluidSolverGPU::rt_build(Ref<MPMFluidSolverGPU> p_self, PackedByteArray 
 	{
 		MutexLock lock(cache_mtx);
 		mm_cache = PackedFloat32Array();
-		imp_cache.clear();
+		imp_batches.clear();
 		surf_verts_cache = PackedVector3Array();
 		surf_norms_cache = PackedVector3Array();
 		surf_tris_cache = 0;
@@ -734,14 +734,15 @@ void MPMFluidSolverGPU::_local_reap() {
 		memcpy(mm_cache.ptrw(), mm.ptr(), MIN((int)mm.size(), (int)(capacity * 12 * sizeof(float))));
 	}
 
-	imp_cache.clear();
-	imp_serial = _submitted_serial;
 	if (_submitted_ncol > 0) {
+		MPMImpulseBatch batch;
+		batch.serial = _submitted_serial;
 		Vector<uint8_t> raw = rd->buffer_get_data(buf_cimp, 0, _submitted_ncol * 4 * sizeof(int32_t));
 		const int32_t *ci = (const int32_t *)raw.ptr();
 		for (int i = 0; i < _submitted_ncol; i++) {
-			imp_cache.push_back(Vector3(ci[i * 4 + 0], ci[i * 4 + 1], ci[i * 4 + 2]) / IMP_FIXED);
+			batch.impulses.push_back(Vector3(ci[i * 4 + 0], ci[i * 4 + 1], ci[i * 4 + 2]) / IMP_FIXED);
 		}
+		_push_impulses(batch);
 	}
 
 	if (_submitted_surface) {
@@ -813,11 +814,23 @@ void MPMFluidSolverGPU::rt_on_mm(const PackedByteArray &p_data, Ref<MPMFluidSolv
 void MPMFluidSolverGPU::rt_on_impulses(const PackedByteArray &p_data, Ref<MPMFluidSolverGPU> p_self, int p_ncol, uint64_t p_serial) {
 	const int32_t *ci = (const int32_t *)p_data.ptr();
 	const int have = p_data.size() / (int)sizeof(int32_t);
-	MutexLock lock(cache_mtx);
-	imp_cache.clear();
-	imp_serial = p_serial;
+	MPMImpulseBatch batch;
+	batch.serial = p_serial;
 	for (int i = 0; i < p_ncol && i * 4 + 2 < have; i++) {
-		imp_cache.push_back(Vector3(ci[i * 4 + 0], ci[i * 4 + 1], ci[i * 4 + 2]) / IMP_FIXED);
+		batch.impulses.push_back(Vector3(ci[i * 4 + 0], ci[i * 4 + 1], ci[i * 4 + 2]) / IMP_FIXED);
+	}
+	MutexLock lock(cache_mtx);
+	_push_impulses(batch);
+}
+
+// Queues one step's readback (cache_mtx held). A caller that stopped taking them (no step for a while) keeps only
+// the newest few: older pushes are long out of date.
+void MPMFluidSolverGPU::_push_impulses(MPMImpulseBatch &p_batch) {
+	imp_batches.push_back(MPMImpulseBatch());
+	imp_batches[imp_batches.size() - 1].serial = p_batch.serial;
+	imp_batches[imp_batches.size() - 1].impulses = std::move(p_batch.impulses);
+	while (imp_batches.size() > 8) {
+		imp_batches.remove_at(0);
 	}
 }
 
@@ -1314,7 +1327,7 @@ void MPMFluidSolver::set_domain_transform(const Transform3D &p_xform) {
 	domain_xform = p_xform;
 }
 
-uint64_t MPMFluidSolver::step(double p_delta, const LocalVector<SphereCollider> &p_colliders, LocalVector<Vector3> *r_impulses, bool p_want_surface, bool p_async, uint64_t *r_impulse_serial) {
+uint64_t MPMFluidSolver::step(double p_delta, const LocalVector<SphereCollider> &p_colliders, LocalVector<MPMImpulseBatch> *r_impulses, bool p_want_surface, bool p_async) {
 	if (!is_available() || pcount == 0 || p_delta <= 0.0) {
 		return 0;
 	}
@@ -1339,11 +1352,8 @@ uint64_t MPMFluidSolver::step(double p_delta, const LocalVector<SphereCollider> 
 	// batch, which double-counts momentum and diverges a buoyancy spring).
 	if (r_impulses != nullptr) {
 		MutexLock lock(gpu->cache_mtx);
-		*r_impulses = gpu->imp_cache;
-		gpu->imp_cache.clear();
-		if (r_impulse_serial != nullptr) {
-			*r_impulse_serial = gpu->imp_serial;
-		}
+		*r_impulses = std::move(gpu->imp_batches);
+		gpu->imp_batches.clear();
 	}
 
 	step_serial++;

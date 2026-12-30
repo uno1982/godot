@@ -66,6 +66,12 @@ class Texture3D;
 // MPMFluidSolver. Each deferred call and async readback binds a Ref to this
 // object into its Callable, so it outlives any work still in flight; the last
 // drop runs the destructor (usually on the render thread) which frees the RIDs.
+// One step's per-collider reaction impulses (world space, N*s), indexed by that step's collider list.
+struct MPMImpulseBatch {
+	uint64_t serial = 0;
+	LocalVector<Vector3> impulses;
+};
+
 class MPMFluidSolverGPU : public RefCounted {
 	GDSOFTCLASS(MPMFluidSolverGPU, RefCounted);
 
@@ -139,8 +145,9 @@ public:
 	// Readback caches. cache_mtx guards all of them.
 	Mutex cache_mtx;
 	PackedFloat32Array mm_cache;
-	LocalVector<Vector3> imp_cache;
-	uint64_t imp_serial = 0; // the step imp_cache was read from
+	// The reaction readbacks not handed out yet, oldest first: several land in one frame when the physics steps
+	// faster than the frames are drawn, and each must be applied once.
+	LocalVector<MPMImpulseBatch> imp_batches;
 	PackedVector3Array surf_verts_cache;
 	PackedVector3Array surf_norms_cache;
 	int surf_tris_cache = 0;
@@ -163,6 +170,7 @@ public:
 	// runtime arg; Callable::bind APPENDS the bound args, so the data comes first.
 	void rt_on_mm(const PackedByteArray &p_data, Ref<MPMFluidSolverGPU> p_self);
 	void rt_on_impulses(const PackedByteArray &p_data, Ref<MPMFluidSolverGPU> p_self, int p_ncol, uint64_t p_serial);
+	void _push_impulses(MPMImpulseBatch &p_batch);
 	void rt_on_surf_count(const PackedByteArray &p_data, Ref<MPMFluidSolverGPU> p_self);
 	void rt_on_surf_verts(const PackedByteArray &p_data, Ref<MPMFluidSolverGPU> p_self);
 	void rt_on_surf_norms(const PackedByteArray &p_data, Ref<MPMFluidSolverGPU> p_self);
@@ -270,14 +278,12 @@ public:
 	void emit(const LocalVector<EmittedParticle> &p_new);
 
 	// Advance one rendered frame; returns this step's serial (0 if nothing ran).
-	// `r_impulses`, when non-null, is filled with the most recently reaped
-	// per-collider reaction impulse (world space, N*s), indexed by the collider
-	// list of the step whose serial goes to `r_impulse_serial`: with the async
-	// readback that is an earlier step, so the caller keeps each step's list.
+	// `r_impulses`, when non-null, gets every reaction readback that landed since the last call, oldest first: each
+	// belongs to an earlier step (the readback is async), so the caller keeps each step's collider list.
 	// `p_want_surface` also runs the density-smoothing + GPU-march passes.
 	// `p_async` is retained for source compatibility and ignored -- the shared
 	// RenderingDevice cannot be synced on demand, so every step is async.
-	uint64_t step(double p_delta, const LocalVector<SphereCollider> &p_colliders, LocalVector<Vector3> *r_impulses, bool p_want_surface = false, bool p_async = true, uint64_t *r_impulse_serial = nullptr);
+	uint64_t step(double p_delta, const LocalVector<SphereCollider> &p_colliders, LocalVector<MPMImpulseBatch> *r_impulses, bool p_want_surface = false, bool p_async = true);
 
 	int get_particle_count() const { return pcount; } // live particles
 	int get_capacity() const { return capacity; } // buffer / MultiMesh size

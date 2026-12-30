@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
 #include "scene/3d/visual_instance_3d.h"
 #include "scene/resources/3d/primitive_meshes.h"
@@ -105,6 +106,7 @@ private:
 
 	RID multimesh;
 	LocalVector<Chunk> chunks;
+	HashSet<RID> chunk_bodies; // the live chunks' bodies, for apply_chunk_impulse()
 	AABB cached_aabb = AABB(Vector3(-0.5, -0.5, -0.5), Vector3(1, 1, 1));
 	bool inside_world = false;
 	int multimesh_capacity = 0;
@@ -173,10 +175,10 @@ public:
 		Vector3 velocity;
 		Vector3 half_extents; // box: half size; sphere: x = radius
 		bool sphere = false;
-		int index = -1; // pass back to apply_chunk_impulse()
+		RID body; // pass back to apply_chunk_impulse()
 	};
 	void get_active_chunk_bodies(LocalVector<ChunkBody> &r_out) const;
-	void apply_chunk_impulse(int p_index, const Vector3 &p_impulse);
+	void apply_chunk_impulse(const RID &p_body, const Vector3 &p_impulse);
 
 	void set_emitting(bool p_v);
 	bool is_emitting() const { return emitting; }

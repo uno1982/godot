@@ -322,8 +322,62 @@ static String mpm_collider_issue(Node *p_node) {
 struct ColliderSource {
 	Node3D *node = nullptr;
 	PhysXChunkEmitter3D *chunk_emitter = nullptr;
-	int chunk_index = -1;
+	RID chunk_body;
 };
+
+// Reaction: push the coupled bodies back with one step's fluid impulses. Clamp to a sane per-frame velocity change
+// so a solver blow-up can't launch anything across the level.
+void PhysXParticleFluid3D::_mpm_apply_impulses(const LocalVector<Vector3> &p_impulses, const LocalVector<MPMImpulseTarget> *p_targets, double p_delta) {
+	for (uint32_t i = 0; p_targets != nullptr && i < p_impulses.size() && i < p_targets->size(); i++) {
+		const MPMImpulseTarget &src = (*p_targets)[i];
+		if (src.chunk_emitter.is_valid()) {
+			PhysXChunkEmitter3D *emitter = Object::cast_to<PhysXChunkEmitter3D>(ObjectDB::get_instance(src.chunk_emitter));
+			if (emitter == nullptr) {
+				continue;
+			}
+			Vector3 imp = p_impulses[i];
+			const float cap = src.chunk_mass * 20.0f;
+			if (imp.length() > cap) {
+				imp = imp.normalized() * cap;
+			}
+			emitter->apply_chunk_impulse(src.chunk_body, imp);
+			continue;
+		}
+		RigidBody3D *rb = Object::cast_to<RigidBody3D>(ObjectDB::get_instance(src.node));
+		if (rb == nullptr || rb->is_freeze_enabled()) {
+			continue;
+		}
+		Vector3 imp = p_impulses[i];
+		// A liquid splash can legitimately shove a body hard; a granular bed can
+		// only *support* one. Cap the granular reaction at a few g of holding
+		// force (dt-scaled) so a body resting in sand is held up, not launched --
+		// grid nodes stopped under a half-buried collider otherwise sum to a
+		// large net-up impulse every step.
+		const float cap = _is_granular()
+				? rb->get_mass() * 35.0f * float(MAX(p_delta, 0.0))
+				: rb->get_mass() * 20.0f;
+		if (imp.length() > cap) {
+			imp = imp.normalized() * cap;
+		}
+		if (_is_granular() && rb->get_mass() > 0.0) {
+			const float vy = rb->get_linear_velocity().y;
+			if (imp.y > 0.0f) {
+				// The lagged grid state overshoots the support impulse, so a
+				// body stood in sand bobs and floats up. The upward reaction
+				// may only arrest the body sinking -- never push past zero,
+				// nothing at all while it is already rising.
+				imp.y = MIN(imp.y, MAX(0.0f, -vy) * rb->get_mass());
+			} else if (vy > 0.0f) {
+				// Body leaving the bed (a jump): grains cling to the capsule
+				// flank and the couple pass's tangential damping would drag the
+				// whole jump back down. Let the sand shave the climb, not kill
+				// it -- at most a fifth of the upward speed per solve.
+				imp.y = MAX(imp.y, -0.2f * vy * rb->get_mass());
+			}
+		}
+		rb->apply_central_impulse(imp);
+	}
+}
 
 void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 	if (mpm == nullptr || !mpm->is_available() || multimesh.is_null()) {
@@ -363,7 +417,7 @@ void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 		}
 		seen_pos[n->get_instance_id()] = c.position;
 		cols.push_back(c);
-		col_src.push_back(ColliderSource{ n, nullptr, -1 });
+		col_src.push_back(ColliderSource{ n, nullptr, RID() });
 	}
 
 	// Auto colliders: every non-static body overlapping the domain this step,
@@ -427,7 +481,7 @@ void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 			for (int i = 0; i < take; i++) {
 				seen_pos[acands[i].node->get_instance_id()] = acands[i].c.position;
 				cols.push_back(acands[i].c);
-				col_src.push_back(ColliderSource{ acands[i].node, nullptr, -1 });
+				col_src.push_back(ColliderSource{ acands[i].node, nullptr, RID() });
 			}
 		}
 	}
@@ -442,7 +496,7 @@ void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 		struct Cand {
 			MPMFluidSolver::Collider c;
 			PhysXChunkEmitter3D *emitter;
-			int index;
+			RID body;
 			float dist2;
 		};
 		struct ClosestChunk {
@@ -464,14 +518,14 @@ void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 				c.rotation = b.xform.basis.get_rotation_quaternion();
 				c.extents = b.sphere ? Vector3(MAX(b.half_extents.x, 0.01f), 0, 0) : b.half_extents;
 				c.velocity = b.velocity;
-				cands.push_back(Cand{ c, ce, b.index, (float)rel.length_squared() });
+				cands.push_back(Cand{ c, ce, b.body, (float)rel.length_squared() });
 			}
 		}
 		cands.sort_custom<ClosestChunk>();
 		const int take = MIN((int)cands.size(), COLLIDER_BUDGET - (int)cols.size());
 		for (int i = 0; i < take; i++) {
 			cols.push_back(cands[i].c);
-			col_src.push_back(ColliderSource{ nullptr, cands[i].emitter, cands[i].index });
+			col_src.push_back(ColliderSource{ nullptr, cands[i].emitter, cands[i].body });
 		}
 	}
 
@@ -489,11 +543,10 @@ void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 		return;
 	}
 
-	LocalVector<Vector3> impulses;
-	uint64_t impulse_serial = 0;
+	LocalVector<MPMImpulseBatch> impulse_batches;
 	// Granular runs async (visuals a frame late, GPU overlapped); fluid syncs so
 	// its coupling reaction stays in phase with the rigid bodies.
-	const uint64_t serial = mpm->step(p_delta, cols, &impulses, want_surface, _is_granular(), &impulse_serial);
+	const uint64_t serial = mpm->step(p_delta, cols, &impulse_batches, want_surface, _is_granular());
 	if (serial != 0) {
 		MPMStepTargets step_targets;
 		step_targets.serial = serial;
@@ -502,7 +555,7 @@ void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 			MPMImpulseTarget &t = step_targets.targets[i];
 			if (col_src[i].chunk_emitter != nullptr) {
 				t.chunk_emitter = col_src[i].chunk_emitter->get_instance_id();
-				t.chunk_index = col_src[i].chunk_index;
+				t.chunk_body = col_src[i].chunk_body;
 				t.chunk_mass = MAX(cols[i].extents.x * cols[i].extents.y * cols[i].extents.z * 8.0f * 1200.0f, 0.001f);
 			} else if (col_src[i].node != nullptr) {
 				t.node = col_src[i].node->get_instance_id();
@@ -511,72 +564,21 @@ void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 		_mpm_in_flight.push_back(step_targets);
 	}
 
-	// The impulses belong to an earlier step: find what it was fed. Older steps' impulses never come (each
-	// readback replaces the last), so drop them; keep a few in case a step had no colliders to read back.
-	const LocalVector<MPMImpulseTarget> *targets = nullptr;
-	if (!impulses.is_empty()) {
-		while (!_mpm_in_flight.is_empty() && _mpm_in_flight[0].serial < impulse_serial) {
+	// Each batch of impulses belongs to an earlier step, oldest first (several when the physics steps faster than the
+	// frames are drawn): find what that step was fed. A step older than the batch never gets one now, so drop it.
+	for (const MPMImpulseBatch &batch : impulse_batches) {
+		const LocalVector<Vector3> &impulses = batch.impulses;
+		const LocalVector<MPMImpulseTarget> *targets = nullptr;
+		while (!_mpm_in_flight.is_empty() && _mpm_in_flight[0].serial < batch.serial) {
 			_mpm_in_flight.remove_at(0);
 		}
-		if (!_mpm_in_flight.is_empty() && _mpm_in_flight[0].serial == impulse_serial) {
+		if (!_mpm_in_flight.is_empty() && _mpm_in_flight[0].serial == batch.serial) {
 			targets = &_mpm_in_flight[0].targets;
 		}
+		_mpm_apply_impulses(impulses, targets, p_delta);
 	}
 	while (_mpm_in_flight.size() > 8) {
 		_mpm_in_flight.remove_at(0);
-	}
-
-	// Reaction: push the coupled bodies back with the fluid's impulse. Clamp to a
-	// sane per-frame velocity change so a solver blow-up can't launch anything
-	// across the level.
-	for (uint32_t i = 0; targets != nullptr && i < impulses.size() && i < targets->size(); i++) {
-		const MPMImpulseTarget &src = (*targets)[i];
-		if (src.chunk_emitter.is_valid()) {
-			PhysXChunkEmitter3D *emitter = Object::cast_to<PhysXChunkEmitter3D>(ObjectDB::get_instance(src.chunk_emitter));
-			if (emitter == nullptr) {
-				continue;
-			}
-			Vector3 imp = impulses[i];
-			const float cap = src.chunk_mass * 20.0f;
-			if (imp.length() > cap) {
-				imp = imp.normalized() * cap;
-			}
-			emitter->apply_chunk_impulse(src.chunk_index, imp);
-			continue;
-		}
-		RigidBody3D *rb = Object::cast_to<RigidBody3D>(ObjectDB::get_instance(src.node));
-		if (rb == nullptr || rb->is_freeze_enabled()) {
-			continue;
-		}
-		Vector3 imp = impulses[i];
-		// A liquid splash can legitimately shove a body hard; a granular bed can
-		// only *support* one. Cap the granular reaction at a few g of holding
-		// force (dt-scaled) so a body resting in sand is held up, not launched --
-		// grid nodes stopped under a half-buried collider otherwise sum to a
-		// large net-up impulse every step.
-		const float cap = _is_granular()
-				? rb->get_mass() * 35.0f * float(MAX(p_delta, 0.0))
-				: rb->get_mass() * 20.0f;
-		if (imp.length() > cap) {
-			imp = imp.normalized() * cap;
-		}
-		if (_is_granular() && rb->get_mass() > 0.0) {
-			const float vy = rb->get_linear_velocity().y;
-			if (imp.y > 0.0f) {
-				// The lagged grid state overshoots the support impulse, so a
-				// body stood in sand bobs and floats up. The upward reaction
-				// may only arrest the body sinking -- never push past zero,
-				// nothing at all while it is already rising.
-				imp.y = MIN(imp.y, MAX(0.0f, -vy) * rb->get_mass());
-			} else if (vy > 0.0f) {
-				// Body leaving the bed (a jump): grains cling to the capsule
-				// flank and the couple pass's tangential damping would drag the
-				// whole jump back down. Let the sand shave the climb, not kill
-				// it -- at most a fifth of the upward speed per solve.
-				imp.y = MAX(imp.y, -0.2f * vy * rb->get_mass());
-			}
-		}
-		rb->apply_central_impulse(imp);
 	}
 
 	RenderingServer *rs = RenderingServer::get_singleton();
@@ -1068,9 +1070,19 @@ void PhysXParticleFluid3D::_mpm_emit_step(double p_delta) {
 }
 
 void PhysXParticleFluid3D::clear() {
+	// The surfaces go with the particles: nothing redraws them once the fluid stops, so they'd stay on screen frozen.
+	// The meshes are kept for the next spawn.
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (array_mesh.is_valid()) {
+		rs->mesh_clear(array_mesh);
+	}
+	if (foam_array_mesh.is_valid()) {
+		rs->mesh_clear(foam_array_mesh);
+	}
+	PhysXFluidRenderEffect::remove_fluid(get_instance_id());
 	if (_mpm_path()) {
 		if (multimesh.is_valid()) {
-			RenderingServer::get_singleton()->multimesh_set_visible_instances(multimesh, 0);
+			rs->multimesh_set_visible_instances(multimesh, 0);
 		}
 		spawned = false;
 		_mpm_configured = false; // next spawn()/emit rebuilds the buffer
@@ -1083,10 +1095,10 @@ void PhysXParticleFluid3D::clear() {
 		server->particle_fluid_clear(fluid);
 	}
 	if (multimesh.is_valid()) {
-		RenderingServer::get_singleton()->multimesh_set_visible_instances(multimesh, 0);
+		rs->multimesh_set_visible_instances(multimesh, 0);
 	}
 	if (foam_multimesh.is_valid()) {
-		RenderingServer::get_singleton()->multimesh_set_visible_instances(foam_multimesh, 0);
+		rs->multimesh_set_visible_instances(foam_multimesh, 0);
 	}
 	spawned = false;
 }

@@ -85,6 +85,7 @@ void PhysXChunkEmitter3D::_ensure_multimesh() {
 
 void PhysXChunkEmitter3D::_free_chunk(uint32_t p_index) {
 	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	chunk_bodies.erase(chunks[p_index].body);
 	ps->free_rid(chunks[p_index].body);
 	ps->free_rid(chunks[p_index].shape);
 	chunks.remove_at(p_index);
@@ -109,16 +110,17 @@ void PhysXChunkEmitter3D::get_active_chunk_bodies(LocalVector<ChunkBody> &r_out)
 		const float h = chunks[i].size * 0.5f;
 		cb.half_extents = Vector3(h, h, h);
 		cb.sphere = is_sphere;
-		cb.index = (int)i;
+		cb.body = chunks[i].body;
 		r_out.push_back(cb);
 	}
 }
 
-void PhysXChunkEmitter3D::apply_chunk_impulse(int p_index, const Vector3 &p_impulse) {
-	if (p_index < 0 || p_index >= (int)chunks.size()) {
-		return;
+// By body, not by place in the list: a push comes back a few frames after its step, when the chunks may have moved
+// down the list (an older one recycled) or the chunk may be gone.
+void PhysXChunkEmitter3D::apply_chunk_impulse(const RID &p_body, const Vector3 &p_impulse) {
+	if (chunk_bodies.has(p_body)) {
+		PhysicsServer3D::get_singleton()->body_apply_central_impulse(p_body, p_impulse);
 	}
-	PhysicsServer3D::get_singleton()->body_apply_central_impulse(chunks[p_index].body, p_impulse);
 }
 
 void PhysXChunkEmitter3D::_sync_transforms() {
@@ -212,6 +214,7 @@ void PhysXChunkEmitter3D::_spawn_one(const Vector3 &p_world_pos, const Vector3 &
 	chunk.spawn_time = Time::get_singleton()->get_ticks_msec() / 1000.0;
 	chunk.size = size;
 	chunks.push_back(chunk);
+	chunk_bodies.insert(chunk.body);
 }
 
 void PhysXChunkEmitter3D::spawn_at(const Vector3 &p_world_pos, const Vector3 &p_direction, int p_count) {
@@ -253,6 +256,7 @@ void PhysXChunkEmitter3D::clear() {
 		ps->free_rid(chunks[i].shape);
 	}
 	chunks.clear();
+	chunk_bodies.clear();
 	if (multimesh.is_valid()) {
 		RenderingServer::get_singleton()->multimesh_set_visible_instances(multimesh, 0);
 	}

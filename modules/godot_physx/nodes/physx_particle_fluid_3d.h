@@ -117,13 +117,14 @@ private:
 	struct MPMImpulseTarget {
 		ObjectID node; // a RigidBody3D, or
 		ObjectID chunk_emitter; // the emitter of a debris chunk
-		int chunk_index = -1;
+		RID chunk_body;
 		float chunk_mass = 0.0f;
 	};
 	struct MPMStepTargets {
 		uint64_t serial = 0;
 		LocalVector<MPMImpulseTarget> targets;
 	};
+	void _mpm_apply_impulses(const LocalVector<Vector3> &p_impulses, const LocalVector<MPMImpulseTarget> *p_targets, double p_delta);
 	LocalVector<MPMStepTargets> _mpm_in_flight;
 
 	uint32_t _mpm_surface_tick = 0; // isosurface is re-marched + read back every Nth step, not every step

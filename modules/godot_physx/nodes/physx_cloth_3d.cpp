@@ -390,13 +390,14 @@ void PhysXCloth3D::_push_surface() {
 	// (rebuilding it every tick freed and allocated its GPU buffers each time).
 	if (surface_vertex_count == render_verts.size() && surface_indices == render_indices) {
 		RenderingServerTypes::SurfaceData sd;
-		if (rs->mesh_create_surface_data_from_arrays(&sd, RSE::PRIMITIVE_TRIANGLES, arrays) == OK) {
+		if (rs->mesh_create_surface_data_from_arrays(&sd, RSE::PRIMITIVE_TRIANGLES, arrays, Array(), Dictionary(), RSE::ARRAY_FLAG_USE_DYNAMIC_UPDATE) == OK) {
 			rs->mesh_surface_update_vertex_region(mesh, 0, 0, sd.vertex_data);
 			return;
 		}
 	}
 	rs->mesh_clear(mesh);
-	rs->mesh_add_surface_from_arrays(mesh, RSE::PRIMITIVE_TRIANGLES, arrays);
+	// Dynamic: the Compatibility renderer then keeps its vertex buffer as one meant to be rewritten (as SoftBody3D's).
+	rs->mesh_add_surface_from_arrays(mesh, RSE::PRIMITIVE_TRIANGLES, arrays, Array(), Dictionary(), RSE::ARRAY_FLAG_USE_DYNAMIC_UPDATE);
 	surface_vertex_count = render_verts.size();
 	surface_indices = render_indices;
 }

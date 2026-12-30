@@ -234,6 +234,7 @@ class PXTGI3D : public Node3D {
 	bool _write_entry(int p_index, float *r_out, AABB &r_bounds) const;
 	bool _refresh_entry(int p_index, float *r_out, AABB &r_bounds);
 	bool _entry_frame(int p_index, Transform3D &r_to_world, AABB &r_local) const;
+	bool _shape_present(int p_index) const;
 	void _update_primitives(PhysXGIEffect::Snapshot &r_snapshot);
 
 	static void _install();

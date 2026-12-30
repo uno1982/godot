@@ -1918,15 +1918,18 @@ void PXTGI3D::_find_emissives() {
 
 // Where an emissive gives off light: its box and that box's frame; false when its shape can't be traced (gone, hidden).
 bool PXTGI3D::_emissive_frame(const Emissive &p_emissive, Transform3D &r_to_world, AABB &r_local) const {
-	if (!_entry_frame(p_emissive.entry, r_to_world, r_local)) {
-		return false;
-	}
 	const MeshInstance3D *mesh = ObjectDB::get_instance<MeshInstance3D>(p_emissive.mesh);
 	if (mesh != nullptr && mesh->is_inside_tree()) {
+		// Its frame is the mesh's: the shape only says whether it's there (read every frame for every emissive, so not
+		// placed and packed as _entry_frame would).
+		if (!_shape_present(p_emissive.entry)) {
+			return false;
+		}
 		r_to_world = mesh->get_global_transform();
 		r_local = p_emissive.bounds;
+		return true;
 	}
-	return true;
+	return _entry_frame(p_emissive.entry, r_to_world, r_local);
 }
 
 // Which way an emissive's glow faces, in the world, when it mostly faces one way and is drawn one-sided; zero when it
@@ -2199,8 +2202,23 @@ bool PXTGI3D::_entry_frame(int p_index, Transform3D &r_to_world, AABB &r_local) 
 	return true;
 }
 
+// Whether _shape_frame finds the shape (the same tests), without placing it.
+bool PXTGI3D::_shape_present(int p_index) const {
+	const ShapeEntry &entry = shapes[p_index];
+	if (entry.traced >= 0 || entry.mesh_proxy) {
+		const MeshInstance3D *mesh = ObjectDB::get_instance<MeshInstance3D>(entry.shape_node);
+		return mesh != nullptr && mesh->is_inside_tree() && mesh->is_visible_in_tree() && (entry.traced >= 0 || mesh->get_mesh().is_valid());
+	}
+	const CollisionShape3D *cs = ObjectDB::get_instance<CollisionShape3D>(entry.shape_node);
+	if (cs == nullptr || cs->is_disabled() || !cs->is_inside_tree() || !cs->is_visible_in_tree() || cs->get_shape().is_null()) {
+		return false;
+	}
+	const Ref<Shape3D> shape = cs->get_shape();
+	return entry.geometry_type || Object::cast_to<BoxShape3D>(shape.ptr()) || Object::cast_to<SphereShape3D>(shape.ptr()) || Object::cast_to<CapsuleShape3D>(shape.ptr()) || Object::cast_to<CylinderShape3D>(shape.ptr());
+}
+
 // Where shape p_index is and what it is (type, extents), from its node; false when it can't be traced (gone, hidden,
-// disabled).
+// disabled). Its tests are _shape_present's: change both together.
 bool PXTGI3D::_shape_frame(int p_index, Transform3D &r_to_world, float &r_type, Vector3 &r_extents) const {
 	const ShapeEntry &entry = shapes[p_index];
 	float type = 0.0f;

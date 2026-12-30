@@ -67,6 +67,14 @@ _FORCE_INLINE_ physx::PxTransform to_px(const Transform3D &p_xform) {
 	return physx::PxTransform(p, q.getNormalized());
 }
 
+// A shape's pose on a body scaled by p_body_scale: Godot places the shape at body_xform * shape_xform, so its
+// offset scales with the body; the scale itself goes into the shape's geometry.
+_FORCE_INLINE_ physx::PxTransform to_px_scaled(const Transform3D &p_shape_xform, const Vector3 &p_body_scale) {
+	Transform3D xform = p_shape_xform;
+	xform.origin *= p_body_scale;
+	return to_px(xform);
+}
+
 _FORCE_INLINE_ Transform3D to_godot(const physx::PxTransform &p_xform) {
 	return Transform3D(Basis(to_godot(p_xform.q)), to_godot(p_xform.p));
 }

@@ -83,7 +83,7 @@ PxShape *GodotPhysXArea3D::_create_px_shape(uint32_t p_idx) {
 	if (!px_shape) {
 		return nullptr;
 	}
-	px_shape->setLocalPose(to_px(sr.xform) * sg.local_pose);
+	px_shape->setLocalPose(to_px_scaled(sr.xform, built_scale) * sg.local_pose);
 	px_shape->userData = reinterpret_cast<void *>(static_cast<uintptr_t>(p_idx));
 	PxFilterData fd;
 	fd.word0 = collision_layer;
@@ -115,7 +115,7 @@ bool GodotPhysXArea3D::_edit_shape_in_place(uint32_t p_idx) {
 		const GodotPhysXShape3D::ScaledGeometry sg = sr.shape->scaled_geometry(built_scale * sr.xform.basis.get_scale());
 		if (sg.geom.getType() == old->getGeometry().getType()) {
 			old->setGeometry(sg.geom.any());
-			old->setLocalPose(to_px(sr.xform) * sg.local_pose);
+			old->setLocalPose(to_px_scaled(sr.xform, built_scale) * sg.local_pose);
 			return true;
 		}
 	}

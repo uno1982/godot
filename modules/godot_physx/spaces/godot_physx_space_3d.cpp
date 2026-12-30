@@ -1080,7 +1080,7 @@ struct SeparationRay {
 };
 
 SeparationRay separation_ray(const GodotPhysXShape3D *p_shape, const PxTransform &p_body_pose, const Transform3D &p_shape_xform, const Vector3 &p_body_scale) {
-	const PxTransform pose = p_body_pose * to_px(p_shape_xform);
+	const PxTransform pose = p_body_pose * to_px_scaled(p_shape_xform, p_body_scale);
 	SeparationRay ray;
 	ray.origin = pose.p;
 	ray.dir = pose.q.rotate(PxVec3(0.0f, 0.0f, 1.0f));
@@ -1275,7 +1275,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const PS3DT::
 				continue;
 			}
 			const GodotPhysXShape3D::ScaledGeometry sg = sr->shape->scaled_geometry(motion_scale * sr->xform.basis.get_scale());
-			const PxTransform pose = PxTransform(recover) * to_px(p_params.from) * to_px(sr->xform) * sg.local_pose;
+			const PxTransform pose = PxTransform(recover) * to_px(p_params.from) * to_px_scaled(sr->xform, motion_scale) * sg.local_pose;
 
 			PxOverlapHit touches[16];
 			PxOverlapBuffer buf(touches, 16);
@@ -1381,7 +1381,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const PS3DT::
 					continue;
 				}
 				const GodotPhysXShape3D::ScaledGeometry sg = sr->shape->scaled_geometry(motion_scale * sr->xform.basis.get_scale());
-				const PxTransform pose = sweep_from * to_px(sr->xform) * sg.local_pose;
+				const PxTransform pose = sweep_from * to_px_scaled(sr->xform, motion_scale) * sg.local_pose;
 
 				PxSweepBuffer hit;
 				if (px_scene->sweep(sg.geom.any(), pose, unit_dir, (PxReal)motion_len, hit,

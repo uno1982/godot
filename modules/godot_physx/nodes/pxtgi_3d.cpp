@@ -2085,6 +2085,7 @@ void PXTGI3D::_rescan() {
 		shapes.push_back(entry);
 	}
 	body_entries.clear();
+	body_poses.clear();
 	proxy_entries.clear();
 	emissive_entries.clear();
 	for (uint32_t i = 0; i < shapes.size(); i++) {
@@ -2386,10 +2387,21 @@ void PXTGI3D::_update_primitives(PhysXGIEffect::Snapshot &r_snapshot) {
 			candidates.push_back({ i, nullptr });
 		}
 		if (space == nullptr) {
-			for (int i = 0; i < n; i++) {
-				candidates.push_back({ i, nullptr });
+			// Not on PhysX: no list of the bodies that moved; each body's transform against last frame's tells.
+			for (const KeyValue<ObjectID, LocalVector<int>> &E : body_entries) {
+				const Node3D *body = ObjectDB::get_instance<Node3D>(E.key);
+				if (body == nullptr || !body->is_inside_tree()) {
+					continue;
+				}
+				const Transform3D pose = body->get_global_transform();
+				Transform3D *last = body_poses.getptr(E.key);
+				if (last == nullptr || *last != pose) {
+					body_poses[E.key] = pose;
+					moved_poses[E.key] = pose;
+				}
 			}
-		} else {
+		}
+		{
 			for (const KeyValue<ObjectID, Transform3D> &E : moved_poses) {
 				if (const LocalVector<int> *list = body_entries.getptr(E.key)) {
 					for (int i : *list) {

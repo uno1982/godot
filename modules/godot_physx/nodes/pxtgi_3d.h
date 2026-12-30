@@ -194,8 +194,10 @@ class PXTGI3D : public Node3D {
 	LocalVector<uint8_t> entry_valid;
 	HashMap<ObjectID, LocalVector<int>> body_entries; // a physics body's shapes, by its node
 	// The poses of the PhysX bodies awake in the physics steps since the last frame, by their nodes: read during
-	// physics process, where the space may be read even with physics on its own thread.
+	// physics process, where the space may be read even with physics on its own thread. Without PhysX: the bodies whose
+	// node moved since the last frame.
 	HashMap<ObjectID, Transform3D> moved_poses;
+	HashMap<ObjectID, Transform3D> body_poses; // without PhysX: each body's pose last frame, to find those that moved
 	LocalVector<int> proxy_entries; // emissive meshes outside any body: checked every frame
 	// Whether the shapes include triangle meshes (found at the last rescan), and whether the tree was last built for
 	// them: leaves of one shape, the meshes walked in the same loop as the shapes (Snapshot::mesh_walk).

@@ -1943,7 +1943,8 @@ For deterministic lockstep multiplayer, use the Jolt backend.
   `Generic6DOFJoint3D` linear/angular spring on each link to pull it back toward
   its rest pose (PhysX 5 removed joint projection, so a spring is the closest
   substitute).
-- **Not yet implemented:** joint softness / bias / restitution parameters.
+- **Not yet implemented:** joint softness / bias / restitution parameters, and a
+  shape's `custom_solver_bias` (it warns and is ignored, as on Jolt).
   (6DOF linear and angular springs and motors are supported, mapped onto PhysX
   joint drives; a motor's force limit is a force or torque, as in Jolt, and a
   running motor keeps its bodies awake. As in Jolt, a motor limit of 0 (a 6DOF

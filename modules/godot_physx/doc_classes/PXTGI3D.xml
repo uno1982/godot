@@ -81,7 +81,7 @@
 			Surfaces below this roughness get traced reflections ([member reflection_mode]); rougher ones reflect the light PXTGI's rays found at that spot, leaning to the side it came from, and the sky only as far as they saw it (reflection probes still draw over it; with [member reflection_mode] [code]0[/code] they keep Godot's own reflection, where the sky shows even in the shade). The traced reflection fades into that over the last quarter of the cutoff (from [code]0.375[/code] to [code]0.5[/code] at the default), so materials on either side of it don't look abruptly different. Traced reflections cost per pixel, so a cutoff that includes many common materials costs a lot: at [code]0.5[/code], glossy and mirror-like surfaces are traced, while the broad, blurry reflections of rougher surfaces look about the same without.
 		</member>
 		<member name="world_ray_distance" type="float" setter="set_world_ray_distance" getter="get_world_ray_distance" default="30.0">
-			How far, in meters, rays go against the collision shapes. Shorter is cheaper in large, cluttered scenes, but light from surfaces further than this is not bounced (it falls back to the environment's ambient light). Indoor scenes may look darker if this is shorter than the room.
+			How far, in meters, the light-bounce rays go against the collision shapes (reflections have their own range, [member reflection_distance]). Shorter is cheaper in large, cluttered scenes, but light from surfaces further than this is not bounced (it falls back to the environment's ambient light). Indoor scenes may look darker if this is shorter than the room.
 		</member>
 	</members>
 </class>

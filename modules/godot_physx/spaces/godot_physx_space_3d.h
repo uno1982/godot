@@ -296,11 +296,25 @@ public:
 
 	bool is_gpu() const { return gpu_enabled; }
 
+	// The contact points Visible Collision Shapes draws (space_set_debug_contacts(), debug builds only, as on Jolt):
+	// two per contact, one on each shape, collected by the contact callback each step while asked for.
+	void set_max_debug_contacts(int p_count);
+	const PackedVector3Array &get_debug_contacts() const { return debug_contacts; }
+	int get_debug_contact_count() const { return debug_contact_count; }
+	bool wants_debug_contacts() const { return !debug_contacts.is_empty(); }
+	void add_debug_contact(const Vector3 &p_point) {
+		if (debug_contact_count < debug_contacts.size()) {
+			debug_contacts.write[debug_contact_count++] = p_point;
+		}
+	}
+
 	GodotPhysXSpace3D(physx::PxPhysics *p_physics, physx::PxDefaultCpuDispatcher *p_dispatcher, physx::PxCudaContextManager *p_cuda);
 	~GodotPhysXSpace3D();
 
 private:
 	bool gpu_enabled = false;
+	PackedVector3Array debug_contacts;
+	int debug_contact_count = 0;
 
 	// Apply each area's gravity/damp/wind overrides to the bodies it contains.
 	void _apply_area_overrides();

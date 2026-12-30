@@ -178,6 +178,9 @@ public:
 	virtual void shape_set_data(RID p_shape, const Variant &p_data) override;
 	virtual void shape_set_margin(RID p_shape, real_t p_margin) override;
 	virtual real_t shape_get_margin(RID p_shape) const override;
+	// Not supported (as on Jolt): a value other than the default warns and is ignored.
+	virtual void shape_set_custom_solver_bias(RID p_shape, real_t p_bias) override;
+	virtual real_t shape_get_custom_solver_bias(RID p_shape) const override { return 0.0; }
 	virtual PS3DE::ShapeType shape_get_type(RID p_shape) const override;
 	virtual Variant shape_get_data(RID p_shape) const override;
 
@@ -187,6 +190,9 @@ public:
 	virtual bool space_is_active(RID p_space) const override;
 	virtual void space_set_param(RID p_space, PS3DE::SpaceParameter p_param, real_t p_value) override;
 	virtual real_t space_get_param(RID p_space, PS3DE::SpaceParameter p_param) const override;
+	virtual void space_set_debug_contacts(RID p_space, int p_max_contacts) override;
+	virtual PackedVector3Array space_get_contacts(RID p_space) const override;
+	virtual int space_get_contact_count(RID p_space) const override;
 	virtual PhysicsDirectSpaceState3D *space_get_direct_state(RID p_space) override;
 
 	/* AREA API (minimal: the space RID doubles as its default area for gravity) */
@@ -243,6 +249,11 @@ public:
 	virtual uint32_t body_get_collision_mask(RID p_body) const override;
 	virtual void body_set_collision_priority(RID p_body, real_t p_priority) override;
 	virtual real_t body_get_collision_priority(RID p_body) const override;
+	// Not supported (as on Jolt): setting them warns and is ignored.
+	virtual void body_set_user_flags(RID p_body, uint32_t p_flags) override;
+	virtual uint32_t body_get_user_flags(RID p_body) const override { return 0; }
+	virtual void body_set_contacts_reported_depth_threshold(RID p_body, real_t p_threshold) override;
+	virtual real_t body_get_contacts_reported_depth_threshold(RID p_body) const override { return 0.0; }
 
 	virtual void body_set_enable_continuous_collision_detection(RID p_body, bool p_enable) override;
 	virtual bool body_is_continuous_collision_detection_enabled(RID p_body) const override;

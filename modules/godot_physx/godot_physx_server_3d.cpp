@@ -188,6 +188,13 @@ real_t GodotPhysXServer3D::shape_get_margin(RID p_shape) const {
 	return shape->get_margin();
 }
 
+void GodotPhysXServer3D::shape_set_custom_solver_bias(RID p_shape, real_t p_bias) {
+	ERR_FAIL_NULL(shape_owner.get_or_null(p_shape));
+	if (!Math::is_zero_approx(p_bias)) {
+		WARN_PRINT("Custom solver bias for shapes is not supported by PhysX. Any such value will be ignored.");
+	}
+}
+
 PS3DE::ShapeType GodotPhysXServer3D::shape_get_type(RID p_shape) const {
 	GodotPhysXShape3D *shape = shape_owner.get_or_null(p_shape);
 	ERR_FAIL_NULL_V(shape, PS3DE::SHAPE_CUSTOM);
@@ -236,6 +243,24 @@ real_t GodotPhysXServer3D::space_get_param(RID p_space, PS3DE::SpaceParameter p_
 	GodotPhysXSpace3D *space = space_owner.get_or_null(p_space);
 	ERR_FAIL_NULL_V(space, 0.0);
 	return space->get_param(p_param);
+}
+
+void GodotPhysXServer3D::space_set_debug_contacts(RID p_space, int p_max_contacts) {
+	GodotPhysXSpace3D *space = space_owner.get_or_null(p_space);
+	ERR_FAIL_NULL(space);
+	space->set_max_debug_contacts(p_max_contacts);
+}
+
+PackedVector3Array GodotPhysXServer3D::space_get_contacts(RID p_space) const {
+	GodotPhysXSpace3D *space = space_owner.get_or_null(p_space);
+	ERR_FAIL_NULL_V(space, PackedVector3Array());
+	return space->get_debug_contacts();
+}
+
+int GodotPhysXServer3D::space_get_contact_count(RID p_space) const {
+	GodotPhysXSpace3D *space = space_owner.get_or_null(p_space);
+	ERR_FAIL_NULL_V(space, 0);
+	return space->get_debug_contact_count();
 }
 
 PhysicsDirectSpaceState3D *GodotPhysXServer3D::space_get_direct_state(RID p_space) {
@@ -585,6 +610,14 @@ real_t GodotPhysXServer3D::body_get_collision_priority(RID p_body) const {
 	GodotPhysXBody3D *body = body_owner.get_or_null(p_body);
 	ERR_FAIL_NULL_V(body, 0.0);
 	return body->get_collision_priority();
+}
+
+void GodotPhysXServer3D::body_set_user_flags(RID p_body, uint32_t p_flags) {
+	WARN_PRINT("Body user flags are not supported by PhysX. Any such value will be ignored.");
+}
+
+void GodotPhysXServer3D::body_set_contacts_reported_depth_threshold(RID p_body, real_t p_threshold) {
+	WARN_PRINT("Per-body contact depth threshold is not supported by PhysX. Any such value will be ignored.");
 }
 
 void GodotPhysXServer3D::body_set_enable_continuous_collision_detection(RID p_body, bool p_enable) {

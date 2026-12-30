@@ -95,11 +95,12 @@ public:
 };
 MaskContacts g_mask_contacts;
 
-// Godot collision layer/mask + opt-in contact notification.
+// Godot collision layer/mask + opt-in contact notification. The scene's shader data is one PxU32: non-zero while
+// Visible Collision Shapes wants every pair's contact points (see GodotPhysXSpace3D::set_max_debug_contacts()).
 PxFilterFlags godot_physx_filter_shader(
 		PxFilterObjectAttributes attributes0, PxFilterData filter_data0,
 		PxFilterObjectAttributes attributes1, PxFilterData filter_data1,
-		PxPairFlags &pair_flags, const void *, PxU32) {
+		PxPairFlags &pair_flags, const void *p_constant_block, PxU32 p_constant_block_size) {
 	// Godot collision layer/mask applies to triggers too.
 	const bool collide =
 			(filter_data0.word0 & filter_data1.word1) ||
@@ -131,6 +132,10 @@ PxFilterFlags godot_physx_filter_shader(
 		pair_flags.clear(PxPairFlag::eSOLVE_CONTACT);
 	} else if (moves0 && moves1 && responds0 != responds1) {
 		pair_flags |= PxPairFlag::eMODIFY_CONTACTS;
+	}
+	const bool debug_contacts = p_constant_block_size >= sizeof(PxU32) && *static_cast<const PxU32 *>(p_constant_block) != 0;
+	if (debug_contacts && rigid0 && rigid1) {
+		pair_flags |= PxPairFlag::eNOTIFY_TOUCH_FOUND | PxPairFlag::eNOTIFY_TOUCH_PERSISTS | PxPairFlag::eNOTIFY_CONTACT_POINTS;
 	}
 	if ((filter_data0.word2 | filter_data1.word2) & GodotPhysXBody3D::FILTER_REPORTS_CONTACTS) {
 		pair_flags |= PxPairFlag::eNOTIFY_TOUCH_FOUND |
@@ -179,9 +184,22 @@ public:
 		GodotPhysXBody3D *b1 = (p_header.flags & PxContactPairHeaderFlag::eREMOVED_ACTOR_1) ? nullptr : actor_body(p_header.actors[1]);
 		const bool r0 = b0 && b0->reports_contacts();
 		const bool r1 = b1 && b1->reports_contacts();
+#ifdef DEBUG_ENABLED
+		GodotPhysXSpace3D *debug_space = nullptr;
+		if (!(p_header.flags & (PxContactPairHeaderFlag::eREMOVED_ACTOR_0 | PxContactPairHeaderFlag::eREMOVED_ACTOR_1)) && p_header.actors[0]->getScene()) {
+			debug_space = static_cast<GodotPhysXSpace3D *>(p_header.actors[0]->getScene()->userData);
+			if (debug_space && !debug_space->wants_debug_contacts()) {
+				debug_space = nullptr;
+			}
+		}
+		if (!r0 && !r1 && !debug_space) {
+			return;
+		}
+#else
 		if (!r0 && !r1) {
 			return;
 		}
+#endif
 
 		PxContactPairPoint points[32];
 		for (PxU32 i = 0; i < p_nb_pairs; i++) {
@@ -197,6 +215,13 @@ public:
 				const Vector3 pos = to_godot(p.position);
 				const Vector3 nrm = to_godot(p.normal);
 				const Vector3 imp = to_godot(p.impulse);
+#ifdef DEBUG_ENABLED
+				if (debug_space) {
+					// The point on each shape: PhysX's normal points from the second shape to the first.
+					debug_space->add_debug_contact(pos);
+					debug_space->add_debug_contact(pos + nrm * p.separation);
+				}
+#endif
 				if (r0) {
 					GodotPhysXBody3D::Contact c;
 					c.position = pos;
@@ -315,8 +340,20 @@ GodotPhysXSpace3D::GodotPhysXSpace3D(PxPhysics *p_physics, PxDefaultCpuDispatche
 
 	px_scene = px_physics->createScene(scene_desc);
 	ERR_FAIL_NULL(px_scene);
+	px_scene->userData = this; // (the contact callback finds the space's debug contacts through it)
 
 	default_material = px_physics->createMaterial(0.5f, 0.5f, 0.0f);
+}
+
+void GodotPhysXSpace3D::set_max_debug_contacts(int p_count) {
+#ifdef DEBUG_ENABLED
+	debug_contacts.resize(MAX(p_count, 0));
+	debug_contact_count = 0;
+	// Every pair reports its contacts from now on. Pairs that already exist keep their flags: Godot asks when a
+	// viewport enters the tree, before its bodies exist (refiltering them would repeat their area enter events).
+	const PxU32 report = p_count > 0 ? 1 : 0;
+	px_scene->setFilterShaderData(&report, sizeof(report));
+#endif
 }
 
 static LocalVector<PxMaterial *> pending_material_releases;
@@ -505,6 +542,7 @@ void GodotPhysXSpace3D::step(real_t p_step) {
 	GodotProfileZoneGrouped(_px_step, "PhysX: simulate");
 	const uint64_t t_simulate = os->get_ticks_usec();
 	flush_material_releases(); // (see defer_material_release: removals reach this scene's sync below)
+	debug_contact_count = 0;
 	px_scene->simulate((PxReal)p_step);
 	GodotProfileZoneGrouped(_px_step, "PhysX: fetchResults");
 	const uint64_t t_fetch = os->get_ticks_usec();

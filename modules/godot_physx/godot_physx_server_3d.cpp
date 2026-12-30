@@ -938,6 +938,16 @@ bool GodotPhysXServer3D::generic_6dof_joint_get_flag(RID p_joint, Vector3::Axis 
 	GET_JOINT(joint, p_joint, false);
 	return joint->get_6dof_flag(p_axis, p_flag);
 }
+void GodotPhysXServer3D::generic_6dof_joint_set_angular_target_rotation(RID p_joint, const Quaternion &p_target_rotation) {
+	GET_JOINT_VOID(joint, p_joint);
+	ERR_FAIL_COND(joint->get_type() != PS3DE::JOINT_TYPE_6DOF);
+	joint->set_angular_target_rotation(p_target_rotation);
+}
+Quaternion GodotPhysXServer3D::generic_6dof_joint_get_angular_target_rotation(RID p_joint) const {
+	GET_JOINT(joint, p_joint, Quaternion());
+	ERR_FAIL_COND_V(joint->get_type() != PS3DE::JOINT_TYPE_6DOF, Quaternion());
+	return joint->get_angular_target_rotation();
+}
 
 /* PARTICLE FLUID */
 

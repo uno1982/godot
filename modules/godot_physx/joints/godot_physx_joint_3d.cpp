@@ -416,24 +416,53 @@ Transform3D GodotPhysXJoint3D::_px_drive_target() const {
 	return target;
 }
 
+Basis GodotPhysXJoint3D::_equilibrium_rotation() const {
+	// Body B's joint frame relative to body A's that the angular springs' equilibrium angles make: Z * Y * X, as Jolt
+	// composes them (X * Y * Z put B elsewhere once more than one axis had an angle).
+	const Vector3 axes[3] = { Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 1) };
+	Quaternion rot;
+	for (int a = 0; a < 3; a++) {
+		const Axis6DOF &ax = axis6[a];
+		if (ax.ang_spring) {
+			rot = Quaternion(axes[a], -ax.ang_spring_eq) * rot; // (the other way round, as the limits)
+		}
+	}
+	return Basis(rot);
+}
+
 Transform3D GodotPhysXJoint3D::_equilibrium_target() const {
 	Transform3D target;
 	if (type != JointType::JOINT_TYPE_6DOF) {
 		return target;
 	}
-	const Vector3 axes[3] = { Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 1) };
-	Quaternion rot;
 	for (int a = 0; a < 3; a++) {
-		const Axis6DOF &ax = axis6[a];
-		if (ax.lin_spring) {
-			target.origin[a] = ax.lin_spring_eq;
-		}
-		if (ax.ang_spring) {
-			rot = rot * Quaternion(axes[a], -ax.ang_spring_eq); // (the other way round, as the limits)
+		if (axis6[a].lin_spring) {
+			target.origin[a] = axis6[a].lin_spring_eq;
 		}
 	}
-	target.basis = Basis(rot);
+	if (has_angular_target) {
+		// From body space to the joint frames: B's frame relative to A's when B is turned by the target.
+		target.basis = frame_a.basis.orthonormalized().inverse() * Basis(angular_target) * frame_b.basis.orthonormalized();
+	} else {
+		target.basis = _equilibrium_rotation();
+	}
 	return target;
+}
+
+void GodotPhysXJoint3D::set_angular_target_rotation(const Quaternion &p_rotation) {
+	ERR_FAIL_COND_MSG(!p_rotation.is_finite() || p_rotation.length_squared() <= CMP_EPSILON, "Angular target rotation must be a finite, non-zero quaternion.");
+	angular_target = p_rotation.normalized();
+	has_angular_target = true;
+	has_drive_target = false;
+	_apply_params();
+}
+
+Quaternion GodotPhysXJoint3D::get_angular_target_rotation() const {
+	if (has_angular_target) {
+		return angular_target;
+	}
+	// The equilibrium angles' rotation, in body space.
+	return (frame_a.basis.orthonormalized() * _equilibrium_rotation() * frame_b.basis.orthonormalized().inverse()).get_rotation_quaternion();
 }
 
 void GodotPhysXJoint3D::rebuild() {
@@ -715,6 +744,7 @@ void GodotPhysXJoint3D::set_6dof_param(Vector3::Axis p_axis, PS3DE::G6DOFJointAx
 		case PS3DE::G6DOF_JOINT_ANGULAR_SPRING_EQUILIBRIUM_POINT:
 			has_drive_target = has_drive_target && ax.ang_spring_eq == p_value;
 			ax.ang_spring_eq = p_value;
+			has_angular_target = false; // as in Jolt: the equilibrium angles take over again
 			break;
 		case PS3DE::G6DOF_JOINT_LINEAR_DRIVE_FORCE_LIMIT:
 			ax.lin_drive_force = p_value;

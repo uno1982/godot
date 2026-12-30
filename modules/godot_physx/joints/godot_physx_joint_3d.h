@@ -100,6 +100,10 @@ class GodotPhysXJoint3D {
 	// equilibrium points build it.
 	bool has_drive_target = false;
 	Transform3D drive_target;
+	// Generic6DOFJoint3D's angular target: body B's rotation relative to body A (body space, as Jolt takes it); in
+	// place of the angular springs' equilibrium angles until one of those is set.
+	bool has_angular_target = false;
+	Quaternion angular_target;
 	// The drive target's velocity (body B's relative to A, in A's joint frame), from successive targets.
 	Vector3 drive_lin_vel, drive_ang_vel;
 	// The motors' drive velocities (PhysX's convention) and the axes they own.
@@ -109,6 +113,7 @@ class GodotPhysXJoint3D {
 	void _destroy();
 	physx::PxJoint *_create() const;
 	void _apply_params();
+	Basis _equilibrium_rotation() const;
 	Transform3D _equilibrium_target() const;
 	bool _is_px_d6() const;
 	// The drive target in the PhysX joint frames.
@@ -177,6 +182,8 @@ public:
 	// The target that puts the bodies at these global transforms.
 	void set_drive_target_from_poses(const Transform3D &p_pose_a, const Transform3D &p_pose_b, real_t p_delta = 0.0);
 	Transform3D get_drive_target() const;
+	void set_angular_target_rotation(const Quaternion &p_rotation);
+	Quaternion get_angular_target_rotation() const;
 
 	~GodotPhysXJoint3D();
 };

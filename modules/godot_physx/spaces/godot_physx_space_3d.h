@@ -99,6 +99,10 @@ class GodotPhysXSpace3D {
 	HashSet<GodotPhysXCloth3D *> cloths;
 	HashSet<GodotPhysXSoftBody3D *> soft_bodies;
 	LocalVector<GodotPhysXBody3D *> sync_bodies; // to notify in the next call_queries()
+	// The bodies and areas call_queries() is notifying: their callbacks run user code that may take a body or area out
+	// of the space (remove_child, free); one taken out is cleared here, so the walk skips it and never reaches a freed one.
+	LocalVector<GodotPhysXBody3D *> calling_bodies;
+	LocalVector<GodotPhysXArea3D *> calling_areas;
 	HashSet<GodotPhysXBody3D *> force_integrators; // bodies driving their own _integrate_forces
 	HashSet<GodotPhysXBody3D *> constant_force_bodies; // bodies with a nonzero constant force/torque
 	HashSet<GodotPhysXBody3D *> separation_ray_bodies; // dynamic bodies with a SeparationRayShape3D
@@ -189,6 +193,11 @@ public:
 		awake_bodies.erase(p_body);
 		contact_reporters.erase(p_body);
 		sync_bodies.erase(p_body);
+		for (GodotPhysXBody3D *&body : calling_bodies) {
+			if (body == p_body) {
+				body = nullptr;
+			}
+		}
 		force_integrators.erase(p_body);
 		constant_force_bodies.erase(p_body);
 		separation_ray_bodies.erase(p_body);
@@ -295,6 +304,7 @@ private:
 
 	// Apply each area's gravity/damp/wind overrides to the bodies it contains.
 	void _apply_area_overrides();
+	void _forget_calling_area(const GodotPhysXArea3D *p_area);
 	void _combine_areas(const LocalVector<GodotPhysXArea3D *> &p_areas, const Vector3 &p_pos, Vector3 &r_gravity, real_t &r_linear_damp, real_t &r_angular_damp, Vector3 &r_wind) const;
 	void _rebuild_area_force_bodies();
 	// Push dynamic bodies standing on separation rays out of what the rays touch.

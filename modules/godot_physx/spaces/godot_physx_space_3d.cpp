@@ -616,6 +616,14 @@ void GodotPhysXSpace3D::vehicle_proxy_gone(GodotPhysXBody3D *p_body) {
 	area_forces_dirty = true;
 }
 
+void GodotPhysXSpace3D::_forget_calling_area(const GodotPhysXArea3D *p_area) {
+	for (GodotPhysXArea3D *&area : calling_areas) {
+		if (area == p_area) {
+			area = nullptr;
+		}
+	}
+}
+
 void GodotPhysXSpace3D::update_area_role(GodotPhysXArea3D *p_area) {
 	if (!areas.has(p_area)) {
 		return;
@@ -624,6 +632,7 @@ void GodotPhysXSpace3D::update_area_role(GodotPhysXArea3D *p_area) {
 		monitoring_areas.insert(p_area);
 	} else {
 		monitoring_areas.erase(p_area);
+		_forget_calling_area(p_area);
 	}
 	if (p_area->has_force_override()) {
 		override_areas.insert(p_area);
@@ -647,6 +656,7 @@ void GodotPhysXSpace3D::register_area(GodotPhysXArea3D *p_area) {
 void GodotPhysXSpace3D::unregister_area(GodotPhysXArea3D *p_area) {
 	areas.erase(p_area);
 	monitoring_areas.erase(p_area);
+	_forget_calling_area(p_area);
 	override_areas.erase(p_area);
 	area_forces_dirty = true;
 	area_by_rid.erase(p_area->get_self());
@@ -939,12 +949,23 @@ void GodotPhysXSpace3D::call_queries() {
 	GodotProfileZone("PhysX: callbacks");
 	const uint64_t t_start = OS::get_singleton()->get_ticks_usec();
 	// Notify bodies that moved or that just went to sleep this step.
-	for (GodotPhysXBody3D *body : sync_bodies) {
-		body->call_queries();
+	calling_bodies = sync_bodies;
+	for (uint32_t i = 0; i < calling_bodies.size(); i++) {
+		if (calling_bodies[i] != nullptr) {
+			calling_bodies[i]->call_queries();
+		}
 	}
+	calling_bodies.clear();
+	calling_areas.clear();
 	for (GodotPhysXArea3D *area : monitoring_areas) {
-		area->call_queries();
+		calling_areas.push_back(area);
 	}
+	for (uint32_t i = 0; i < calling_areas.size(); i++) {
+		if (calling_areas[i] != nullptr) {
+			calling_areas[i]->call_queries();
+		}
+	}
+	calling_areas.clear();
 	step_stats.callbacks_usec = OS::get_singleton()->get_ticks_usec() - t_start;
 }
 

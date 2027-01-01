@@ -581,6 +581,7 @@ void GodotPhysXSoftBody3D::_refresh_contacts() {
 	ray.collide_with_bodies = true;
 	ray.collide_with_areas = false;
 	ray.exclude = collision_exceptions;
+	ray.hit_back_faces = false; // a vertex under a height field moving up would otherwise be held under it
 	const bool can_sweep = frame_start.size() == (uint32_t)n;
 
 	const LocalVector<Vector3> &pos = solver.get_positions();

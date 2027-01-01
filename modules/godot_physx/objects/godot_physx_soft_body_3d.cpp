@@ -483,10 +483,7 @@ void GodotPhysXSoftBody3D::apply_point_impulse(int p_point_index, const Vector3 
 	if (solver.is_pinned((int)v)) {
 		return;
 	}
-	// impulse = mass * dv; solver mass is areal, approximate per-vertex via total.
-	const float inv_n = 1.0f / (float)MAX(solver.vertex_count(), 1);
-	const float inv_mass = (float)solver.vertex_count() / MAX((float)total_mass, 0.001f) * inv_n;
-	solver.velocities_mut()[v] += p_impulse * inv_mass;
+	solver.velocities_mut()[v] += p_impulse * solver.get_inverse_mass((int)v);
 }
 
 void GodotPhysXSoftBody3D::apply_point_force(int p_point_index, const Vector3 &p_force, double p_delta) {

@@ -93,6 +93,8 @@ public:
 	// a world position each step (for attachment to a moving anchor).
 	void set_pinned(int p_vertex, bool p_pinned);
 	bool is_pinned(int p_vertex) const;
+	// 1 / the vertex's mass, pinning ignored.
+	float get_inverse_mass(int p_vertex) const { return base_inv_mass[p_vertex]; }
 	void set_pin_target(int p_vertex, const Vector3 &p_world_pos);
 	void clear_pin_target(int p_vertex);
 

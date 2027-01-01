@@ -92,9 +92,8 @@ void GodotPhysXSoftBody3D::_apply_solver_settings() {
 	s.damping = MAX((float)damping_coefficient, 0.0f);
 	s.drag = MAX((float)drag_coefficient, 0.0f);
 	s.lift = 0.0f;
-	// Cap per-vertex speed so a fast body can't outrun the once-per-frame
-	// contact refresh and tunnel through thin geometry.
-	s.max_speed = 12.0f;
+	// Only a guard against blow-ups, as Jolt's 500 m/s: fast vertices are swept for contacts (_refresh_contacts).
+	s.max_speed = 500.0f;
 	// pressure_coefficient (Godot: ~0..100, 0 = off) preserves the rest volume;
 	// larger values just make that preservation stiffer, not bigger.
 	if (pressure_coefficient > CMP_EPSILON) {
@@ -577,6 +576,13 @@ void GodotPhysXSoftBody3D::_refresh_contacts() {
 	params.collide_with_areas = false;
 	params.exclude = collision_exceptions;
 
+	PS3DT::RayParameters ray;
+	ray.collision_mask = collision_mask;
+	ray.collide_with_bodies = true;
+	ray.collide_with_areas = false;
+	ray.exclude = collision_exceptions;
+	const bool can_sweep = frame_start.size() == (uint32_t)n;
+
 	const LocalVector<Vector3> &pos = solver.get_positions();
 	for (int i = 0; i < n; i++) {
 		if (solver.is_pinned(i)) {
@@ -584,14 +590,38 @@ void GodotPhysXSoftBody3D::_refresh_contacts() {
 		}
 		params.transform = Transform3D(Basis(), pos[i]);
 		PS3DT::ShapeRestInfo info;
-		if (!ss->rest_info(params, &info)) {
+		bool found = ss->rest_info(params, &info);
+		Vector3 normal = info.normal;
+		Vector3 surface = info.point;
+		// A vertex that moved more than its radius this frame may have passed through a thin surface: the query at
+		// its end position then finds nothing, another surface further on, or the far side of the one it crossed.
+		// Cast along its path and keep it on the near side of the first surface it crossed. A vertex only dipping
+		// into a surface it slid along keeps the query's contact (in a corner that's the wall, not the floor).
+		if (can_sweep) {
+			const Vector3 motion = pos[i] - frame_start[i];
+			const float dist = motion.length();
+			if (dist > radius) {
+				ray.from = frame_start[i];
+				ray.to = pos[i] + motion * (radius / dist);
+				PS3DT::RayResult hit;
+				if (ss->intersect_ray(ray, hit) && hit.normal.dot(motion) < 0.0f) {
+					const float behind = (hit.position - pos[i]).dot(hit.normal);
+					if (behind > 0.0f && (!found || behind > radius || info.normal.dot(hit.normal) < 0.0f)) {
+						found = true;
+						normal = hit.normal;
+						surface = hit.position;
+					}
+				}
+			}
+		}
+		if (!found) {
 			continue;
 		}
 		// Cache the plane the vertex has to stay outside of (the surface it touches, its radius out), so that
 		// _resolve_contacts() can keep it there all frame even as it moves.
-		contact_n[i] = info.normal;
-		contact_p[i] = info.point + info.normal * radius;
-		const float penetration = (contact_p[i] - pos[i]).dot(info.normal);
+		contact_n[i] = normal;
+		contact_p[i] = surface + normal * radius;
+		const float penetration = (contact_p[i] - pos[i]).dot(normal);
 		contact_hit[i] = 1;
 		if (penetration > 0.0f) {
 			contact_count++;
@@ -632,11 +662,13 @@ void GodotPhysXSoftBody3D::step(double p_delta, const Vector3 &p_gravity) {
 	if (!mesh_ready || !placed || p_delta <= 0.0) {
 		return;
 	}
+	const LocalVector<Vector3> &start = solver.get_positions();
+	frame_start.resize(start.size());
+	for (uint32_t i = 0; i < start.size(); i++) {
+		frame_start[i] = start[i];
+	}
 	solver.step((float)p_delta, p_gravity, Vector3());
-	// One contact query per frame, then project positions out. The max_speed
-	// clamp keeps a body slow enough that this once-per-frame pass still catches
-	// it before it tunnels through thin geometry; a per-substep re-query is too
-	// expensive at useful body counts.
+	// One contact query per frame, then project positions out; vertices that moved far are swept along their path.
 	_refresh_contacts();
 	_resolve_contacts();
 	_damp_rigid_drift();

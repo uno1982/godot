@@ -104,6 +104,7 @@ class GodotPhysXSoftBody3D {
 	LocalVector<Vector3> contact_n;
 	LocalVector<Vector3> contact_p;
 	LocalVector<uint8_t> contact_hit;
+	LocalVector<Vector3> frame_start; // solver positions before the step, for the sweep
 	int contact_count = 0; // penetrating vertices at the last refresh
 
 	void _apply_solver_settings();

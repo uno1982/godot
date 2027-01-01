@@ -528,6 +528,9 @@ void PhysXDestructible3D::_notification(int p_what) {
 			if (!loaded) {
 				loaded = _load();
 			}
+			if (fractured) {
+				_set_pieces_world(get_world_3d()->get_space(), get_world_3d()->get_scenario());
+			}
 			if (loaded && !fractured && pieces.is_empty()) {
 				_spawn_intact();
 				// dynamic: the intact body falls/collides on its own from here,
@@ -541,7 +544,13 @@ void PhysXDestructible3D::_notification(int p_what) {
 			}
 		} break;
 		case NOTIFICATION_EXIT_WORLD: {
-			_free_all_pieces();
+			if (fractured) {
+				// The debris is the object's state now: keep it out of the world until the node is back, as a
+				// RigidBody3D leaves its space and a MeshInstance3D its scenario. The intact body respawns instead.
+				_set_pieces_world(RID(), RID());
+			} else {
+				_free_all_pieces();
+			}
 		} break;
 		case NOTIFICATION_TRANSFORM_CHANGED: {
 			// !dynamic || editor: keep the single intact piece's body/visual
@@ -639,6 +648,8 @@ bool PhysXDestructible3D::_load_asset_bytes(const PackedByteArray &p_bytes) {
 }
 
 bool PhysXDestructible3D::_load() {
+	// What an earlier failed load left: it would leak, and its first actor would stay ahead of the new one.
+	_free_asset();
 	chunk_hulls.clear();
 	if (blast_asset.is_valid()) {
 		if (!_load_asset_bytes(blast_asset->get_asset_bytes())) {
@@ -978,9 +989,7 @@ float PhysXDestructible3D::_chunk_mass(uint32_t p_chunk_index) const {
 	return MAX(ideal, 0.05f);
 }
 
-void PhysXDestructible3D::_reload() {
-	_free_all_pieces();
-	_free_chunk_cache();
+void PhysXDestructible3D::_free_asset() {
 	if (family_mem) {
 		aligned_free_16(family_mem);
 		family_mem = nullptr;
@@ -997,6 +1006,12 @@ void PhysXDestructible3D::_reload() {
 	chunk_volumes.clear();
 	chunk_faces.clear();
 	total_leaf_volume = 0.0;
+}
+
+void PhysXDestructible3D::_reload() {
+	_free_all_pieces();
+	_free_chunk_cache();
+	_free_asset();
 	loaded = false;
 	fractured = false;
 
@@ -1329,6 +1344,17 @@ void PhysXDestructible3D::_free_all_pieces() {
 		rs->free_rid(piece.mesh);
 	}
 	pieces.clear();
+}
+
+void PhysXDestructible3D::_set_pieces_world(RID p_space, RID p_scenario) {
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	RenderingServer *rs = RenderingServer::get_singleton();
+	for (const ChunkVisual &piece : pieces) {
+		if (piece.body.is_valid()) {
+			ps->body_set_space(piece.body, p_space);
+		}
+		rs->instance_set_scenario(piece.instance, p_scenario);
+	}
 }
 
 void PhysXDestructible3D::_sync_transforms() {

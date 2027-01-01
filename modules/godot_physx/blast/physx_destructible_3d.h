@@ -575,6 +575,10 @@ private:
 	void _apply_visibility_range(RenderingServer *p_rs, RID p_instance) const;
 	Vector3 _chunk_centroid_local(uint32_t p_chunk_index) const;
 	void _free_all_pieces();
+	// Frees the loaded asset and family and clears what was computed from them.
+	void _free_asset();
+	// Moves every piece's body and instance into a space and scenario (RID() takes them out).
+	void _set_pieces_world(RID p_space, RID p_scenario);
 	void _sync_transforms();
 	// dynamic-only, called every physics tick while still intact: reads the
 	// intact body's reported contacts and auto-triggers apply_radial_damage()

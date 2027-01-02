@@ -117,8 +117,9 @@ public:
 	// World contacts, found once per step by the caller and enforced in every substep, so a fast vertex is held
 	// out of a surface instead of sinking in and being pushed back out afterwards (which flings its neighbors).
 	void clear_contacts();
-	// p_friction: times contact_friction. p_body: in contact_bodies, or -1 for a surface that doesn't move.
-	void set_contact(int p_vertex, const Vector3 &p_point, const Vector3 &p_normal, float p_friction = 1.0f, int p_body = -1);
+	// p_friction: times contact_friction. p_body: in contact_bodies, or -1 for a surface that doesn't move. p_bounce: the
+	// share of its speed into the surface a vertex leaves with (contact_after_velocity only).
+	void set_contact(int p_vertex, const Vector3 &p_point, const Vector3 &p_normal, float p_friction = 1.0f, int p_body = -1, float p_bounce = 0.0f);
 	// The moving bodies among the contacts, filled by the caller. Each substep pushes those with a mass back, as Jolt's
 	// soft bodies do; the caller hands the change of their velocities on.
 	struct ContactBody {
@@ -142,7 +143,7 @@ public:
 	// loses up to contact_friction * d / dt of its sliding speed. 0 leaves friction to the caller.
 	float contact_friction = 0.0f;
 	// Jolt's order: each substep takes its velocities from the constrained motion first, then pushes vertices out of their
-	// contact surfaces without turning the push into speed (the normal velocity is removed, friction applied). False:
+	// contact surfaces without turning the push into speed (the normal velocity is removed, bounce and friction applied). False:
 	// push out first, so the push counts in the velocity.
 	bool contact_after_velocity = false;
 
@@ -188,6 +189,7 @@ private:
 	LocalVector<Vector3> contact_normal;
 	LocalVector<int> contact_body;
 	LocalVector<float> contact_surface_friction;
+	LocalVector<float> contact_surface_bounce;
 	LocalVector<DistanceConstraint> constraints;
 	enum ConstraintKind : uint8_t {
 		KIND_STRETCH,
@@ -216,7 +218,7 @@ private:
 	void _solve_volume(float p_sdt);
 	void _solve_tetrahedra(float p_sdt);
 	void _solve_solid_edges(float p_sdt);
-	void _solve_contact(int p_vertex, float p_inv_sdt);
+	void _solve_contact(int p_vertex, float p_inv_sdt, const Vector3 &p_arriving, float p_bounce_speed);
 	void _apply_gas_pressure(float p_sdt);
 	float _mesh_volume(const LocalVector<Vector3> &p_pos) const;
 };

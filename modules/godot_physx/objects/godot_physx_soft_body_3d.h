@@ -31,6 +31,7 @@
 #pragma once
 
 #include "../cloth/xpbd_cloth_solver.h"
+#include "../spaces/godot_physx_direct_state_3d.h"
 #include "godot_physx_soft_volume_3d.h"
 
 #include "core/math/aabb.h"
@@ -124,7 +125,7 @@ class GodotPhysXSoftBody3D {
 	};
 	LocalVector<PushedBody> pushed_bodies;
 	bool moving = false; // a vertex was faster than the sleep threshold in the last step
-	LocalVector<float> contact_frictions; // and its friction
+	LocalVector<GodotPhysXDirectSpaceState3D::SurfaceMaterial> contact_materials; // and its friction and bounce
 	LocalVector<Plane> contact_planes; // per vertex: the surface the last query found (zero normal: none)
 
 	// Sleep: a body whose every vertex stayed slower than the space's sleep threshold for its time before sleep isn't

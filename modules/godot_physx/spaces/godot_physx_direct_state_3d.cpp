@@ -928,7 +928,7 @@ bool GodotPhysXDirectSpaceState3D::rest_info(const PS3DT::ShapeParameters &p_par
 	return true;
 }
 
-void GodotPhysXDirectSpaceState3D::find_point_contacts(const LocalVector<Vector3> &p_points, real_t p_radius, uint32_t p_collision_mask, const HashSet<RID> &p_exclude, LocalVector<Plane> &r_planes, LocalVector<PxRigidActor *> *r_actors, LocalVector<float> *r_frictions) const {
+void GodotPhysXDirectSpaceState3D::find_point_contacts(const LocalVector<Vector3> &p_points, real_t p_radius, uint32_t p_collision_mask, const HashSet<RID> &p_exclude, LocalVector<Plane> &r_planes, LocalVector<PxRigidActor *> *r_actors, LocalVector<SurfaceMaterial> *r_materials) const {
 	r_planes.resize(p_points.size());
 	for (Plane &plane : r_planes) {
 		plane = Plane();
@@ -939,10 +939,10 @@ void GodotPhysXDirectSpaceState3D::find_point_contacts(const LocalVector<Vector3
 			actor = nullptr;
 		}
 	}
-	if (r_frictions) {
-		r_frictions->resize(p_points.size());
-		for (float &friction : *r_frictions) {
-			friction = 1.0f;
+	if (r_materials) {
+		r_materials->resize(p_points.size());
+		for (SurfaceMaterial &material : *r_materials) {
+			material = SurfaceMaterial();
 		}
 	}
 	PxScene *scene = space ? space->get_px_scene() : nullptr;
@@ -985,12 +985,15 @@ void GodotPhysXDirectSpaceState3D::find_point_contacts(const LocalVector<Vector3
 		PxGeometryQuery::computeGeomBounds(touch_bounds[i], touches[i].shape->getGeometry(), pose, (float)p_radius, 1.0f);
 	}
 
-	LocalVector<float> touch_frictions;
-	touch_frictions.resize(touch_count);
+	LocalVector<SurfaceMaterial> touch_materials;
+	touch_materials.resize(touch_count);
 	for (PxU32 i = 0; i < touch_count; i++) {
 		PxMaterial *material = nullptr;
 		touches[i].shape->getMaterials(&material, 1);
-		touch_frictions[i] = material ? material->getDynamicFriction() : 1.0f;
+		if (material) {
+			touch_materials[i].friction = material->getDynamicFriction();
+			touch_materials[i].bounce = material->getRestitution();
+		}
 	}
 
 	const PxSphereGeometry sphere((PxReal)p_radius);
@@ -1014,8 +1017,8 @@ void GodotPhysXDirectSpaceState3D::find_point_contacts(const LocalVector<Vector3
 		}
 		if (normal.is_finite() && normal.length_squared() > 0.25) {
 			r_planes[i] = Plane(normal.normalized(), point);
-			if (r_frictions) {
-				(*r_frictions)[i] = touch_frictions[nearest];
+			if (r_materials) {
+				(*r_materials)[i] = touch_materials[nearest];
 			}
 			if (r_actors) {
 				(*r_actors)[i] = touches[nearest].actor;

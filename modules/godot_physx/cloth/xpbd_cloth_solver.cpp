@@ -48,6 +48,7 @@ void XPBDClothSolver::clear() {
 	contact_body.clear();
 	contact_bodies.clear();
 	contact_surface_friction.clear();
+	contact_surface_bounce.clear();
 	constraints.clear();
 	constraint_kinds.clear();
 	tetrahedra.clear();
@@ -389,6 +390,7 @@ void XPBDClothSolver::_finalize() {
 	contact_normal.resize(n);
 	contact_body.resize(n);
 	contact_surface_friction.resize(n);
+	contact_surface_bounce.resize(n);
 	for (int i = 0; i < n; i++) {
 		contact[i] = 0;
 	}
@@ -608,7 +610,7 @@ void XPBDClothSolver::clear_contacts() {
 	contact_bodies.clear();
 }
 
-void XPBDClothSolver::set_contact(int p_vertex, const Vector3 &p_point, const Vector3 &p_normal, float p_friction, int p_body) {
+void XPBDClothSolver::set_contact(int p_vertex, const Vector3 &p_point, const Vector3 &p_normal, float p_friction, int p_body, float p_bounce) {
 	if (p_vertex < 0 || p_vertex >= (int)contact.size()) {
 		return;
 	}
@@ -617,6 +619,7 @@ void XPBDClothSolver::set_contact(int p_vertex, const Vector3 &p_point, const Ve
 	contact_normal[p_vertex] = p_normal;
 	contact_body[p_vertex] = p_body;
 	contact_surface_friction[p_vertex] = p_friction;
+	contact_surface_bounce[p_vertex] = p_bounce;
 }
 
 void XPBDClothSolver::_apply_aero(float p_dt, const Vector3 &p_wind) {
@@ -668,7 +671,8 @@ void XPBDClothSolver::_apply_aero(float p_dt, const Vector3 &p_wind) {
 
 // Jolt's contact (SoftBodyMotionProperties::ApplyCollisionConstraintsAndUpdateVelocities): the vertex is moved out of the
 // surface, and loses the speed it has against it along the normal and by friction, sharing it with a body that has a mass.
-void XPBDClothSolver::_solve_contact(int p_vertex, float p_inv_sdt) {
+// p_arriving: its velocity before the substep's constraints. It bounces if that is faster into the surface than p_bounce_speed.
+void XPBDClothSolver::_solve_contact(int p_vertex, float p_inv_sdt, const Vector3 &p_arriving, float p_bounce_speed) {
 	Vector3 &position = positions[p_vertex];
 	const Vector3 &normal = contact_normal[p_vertex];
 	const float depth = contact_radius - (float)(position - contact_point[p_vertex]).dot(normal);
@@ -678,11 +682,16 @@ void XPBDClothSolver::_solve_contact(int p_vertex, float p_inv_sdt) {
 	position += normal * depth; // the next substep starts here, so this doesn't become speed
 	contact[p_vertex] = 2; // touching
 	ContactBody *body = contact_body[p_vertex] < 0 ? nullptr : &contact_bodies[contact_body[p_vertex]];
-	const Vector3 relative = body ? velocities[p_vertex] - body->velocity_at(position) : velocities[p_vertex];
+	const Vector3 surface_velocity = body ? body->velocity_at(position) : Vector3();
+	const Vector3 relative = velocities[p_vertex] - surface_velocity;
 	const Vector3 along_normal = normal * normal.dot(relative);
 	const Vector3 sliding = relative - along_normal;
 	const float sliding_speed = sliding.length();
-	Vector3 change = along_normal; // no restitution
+	Vector3 change = along_normal;
+	const float arriving = (float)(p_arriving - surface_velocity).dot(normal);
+	if (arriving < -p_bounce_speed) {
+		change += normal * (contact_surface_bounce[p_vertex] * arriving);
+	}
 	if (sliding_speed > 1.0e-9f) {
 		change += sliding * MIN(contact_friction * contact_surface_friction[p_vertex] * depth * p_inv_sdt / sliding_speed, 1.0f);
 	}
@@ -790,6 +799,7 @@ void XPBDClothSolver::step(float p_dt, const Vector3 &p_gravity, const Vector3 &
 		// Update velocities from the constrained motion.
 		const float inv_sdt = 1.0f / sdt;
 		const float max_speed = settings.max_speed;
+		const float bounce_speed = 2.0f * (float)p_gravity.length() * sdt; // Jolt's: a resting vertex doesn't bounce
 		for (int i = 0; i < n; i++) {
 			if (inv_mass[i] == 0.0f) {
 				velocities[i] = Vector3();
@@ -802,15 +812,10 @@ void XPBDClothSolver::step(float p_dt, const Vector3 &p_gravity, const Vector3 &
 					v *= max_speed / sp;
 				}
 			}
+			const Vector3 arriving = velocities[i];
 			velocities[i] = v;
-		}
-
-		if (contact_after_velocity) {
-			for (int i = 0; i < n; i++) {
-				if (!contact[i] || inv_mass[i] == 0.0f) {
-					continue;
-				}
-				_solve_contact(i, inv_sdt);
+			if (contact_after_velocity && contact[i]) {
+				_solve_contact(i, inv_sdt, arriving, bounce_speed);
 			}
 		}
 	}

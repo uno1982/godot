@@ -32,7 +32,7 @@
 
 #include "../godot_physx_conversions.h"
 #include "../godot_physx_project_settings.h"
-#include "../spaces/godot_physx_direct_state_3d.h"
+#include "../godot_physx_server_3d.h"
 #include "../spaces/godot_physx_space_3d.h"
 #include "godot_physx_body_3d.h"
 
@@ -776,18 +776,18 @@ void GodotPhysXSoftBody3D::_find_contacts(float p_dt) {
 	// query, and missing its surface on some frames lets it sink and be pushed back out (Jolt finds the nearest surface
 	// whatever its distance).
 	contact_reach = 2.0f * POINT_RADIUS + MIN(Math::sqrt(fastest_sq) * p_dt * 1.5f, 0.5f);
-	space->get_direct_state()->find_point_contacts(solver.get_positions(), contact_reach, collision_mask, collision_exceptions, contact_planes, &contact_actors, &contact_frictions);
+	space->get_direct_state()->find_point_contacts(solver.get_positions(), contact_reach, collision_mask, collision_exceptions, contact_planes, &contact_actors, &contact_materials);
 	pushed_bodies.clear();
 	for (uint32_t i = 0; i < contact_planes.size(); i++) {
 		const Plane &plane = contact_planes[i];
 		if (!plane.normal.is_zero_approx() && !solver.is_pinned((int)i)) {
-			solver.set_contact((int)i, plane.get_center(), plane.normal, MIN(contact_frictions[i], 1.0f), _contact_body_of(contact_actors[i]));
+			solver.set_contact((int)i, plane.get_center(), plane.normal, MIN(contact_materials[i].friction, 1.0f), _contact_body_of(contact_actors[i]), contact_materials[i].bounce);
 		}
 	}
 }
 
 // After the step: a vertex that moved farther than the query looked may have passed through a surface it never saw.
-// Cast along its path and keep it on the near side of the first surface it crossed, with the friction the solver
+// Cast along its path and keep it on the near side of the first surface it crossed, with the bounce and friction the solver
 // gives the vertices it held.
 void GodotPhysXSoftBody3D::_resolve_contacts(float p_dt) {
 	LocalVector<Vector3> &pos = solver.positions_mut();
@@ -826,9 +826,11 @@ void GodotPhysXSoftBody3D::_resolve_contacts(float p_dt) {
 						const Vector3 &normal = hit.normal;
 						const float vn = vel[i].dot(normal);
 						const Vector3 vt = vel[i] - normal * vn;
+						const GodotPhysXBody3D *body = GodotPhysXServer3D::get_singleton()->get_body(hit.rid);
+						const float bounce = body ? CLAMP((float)body->get_param(PS3DE::BODY_PARAM_BOUNCE), 0.0f, 1.0f) : 0.0f;
 						const float vt_len = vt.length();
 						const float keep = vt_len > 1.0e-9f ? 1.0f - MIN(FRICTION * -sd / (vt_len * p_dt), 1.0f) : 1.0f;
-						vel[i] = vt * keep + normal * MAX(vn, 0.0f);
+						vel[i] = vt * keep + normal * MAX(vn, -bounce * vn);
 					}
 				}
 			}

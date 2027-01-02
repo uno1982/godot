@@ -1394,7 +1394,7 @@ Each soft body resolves independently to one of two paths:
 
 By default the CPU path acts as Godot's Jolt soft bodies do: a hollow skin with
 `pressure_coefficient` as a gas pressure, points of 1 cm in radius that take the
-friction of the surface they touch (1 at most), and rigid bodies that are pushed
+friction (1 at most) and `bounce` of the surface they touch, and rigid bodies that are pushed
 by it. Bodies step in parallel on the worker threads. One difference: vertices that
 only a rounding error keeps apart are joined. Jolt's aren't, so a subdivided
 `BoxMesh` splits along its edges there. Turn `physics/physx_3d/soft_body/weld_seams`
@@ -1414,6 +1414,12 @@ GPU. A solid body
 Open meshes, such as sheets, stay as they are. The node metadata
 `physx_soft_solid` = `true` or `false` overrides the setting for one body (a balloon
 wants to stay hollow). A solid body costs about 40 % more. The GPU path ignores both.
+
+A surface's `bounce` does little for a soft body. On the CPU path each vertex bounces
+by itself, as in Jolt: a hollow body comes back up from fast landings (drops of about
+20 m and more), not from slow ones, and a solid body's damping takes the bounce away.
+PhysX has no bounce for GPU soft bodies. For a trampoline, give the body an upward
+impulse when it lands.
 
 On both paths a body at rest falls asleep. It wakes for an impulse, a changed
 property, a body moving at it, or its support moving or going away.

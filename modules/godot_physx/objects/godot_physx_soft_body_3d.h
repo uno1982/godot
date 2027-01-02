@@ -42,6 +42,11 @@
 #include "core/templates/rid.h"
 #include "core/variant/array.h"
 
+namespace physx {
+class PxRigidActor;
+class PxRigidDynamic;
+} //namespace physx
+
 class GodotPhysXSpace3D;
 class PhysicsServer3DRenderingServerHandler;
 
@@ -54,6 +59,9 @@ class PhysicsServer3DRenderingServerHandler;
 //     constraints hold the shape, an optional volume constraint (pressure)
 //     keeps it from collapsing, a per-vertex scene query pushes it out of
 //     rigid bodies.
+//     With the "physx_soft_solid" node metadata, or the
+//     physics/physx_3d/soft_body/cpu_solid project setting, the body is filled with
+//     tetrahedra instead, as on the GPU, and keeps its shape when squeezed.
 // Mode is Auto by default; forced by the "physx_soft_mode" node metadata or the
 // physics/physx_3d/soft_body/mode project setting.
 class GodotPhysXSoftBody3D {
@@ -107,6 +115,16 @@ class GodotPhysXSoftBody3D {
 	float contact_reach = 0.0f; // how far this frame's query looked (POINT_RADIUS + the fastest vertex's travel)
 	LocalVector<Vector3> frame_start; // solver positions before the step, for the sweep
 	int contact_count = 0; // vertices in contact after the last step
+	LocalVector<physx::PxRigidActor *> contact_actors; // and whose surface that is
+	// The rigid bodies of solver.contact_bodies, and their velocities before the step, for push_bodies().
+	struct PushedBody {
+		physx::PxRigidDynamic *body = nullptr;
+		Vector3 linear_velocity;
+		Vector3 angular_velocity;
+	};
+	LocalVector<PushedBody> pushed_bodies;
+	bool moving = false; // a vertex was faster than the sleep threshold in the last step
+	LocalVector<float> contact_frictions; // and its friction
 	LocalVector<Plane> contact_planes; // per vertex: the surface the last query found (zero normal: none)
 
 	// Sleep: a body whose every vertex stayed slower than the space's sleep threshold for its time before sleep isn't
@@ -125,9 +143,11 @@ class GodotPhysXSoftBody3D {
 	// the current transform (initial build, placement, teleport, space change).
 	void _rebuild_from_mesh(bool p_keep_state = false);
 	bool _try_build_gpu(const PackedVector3Array &p_welded, const PackedInt32Array &p_indices);
+	bool _try_build_solid(const PackedVector3Array &p_welded, const PackedInt32Array &p_indices);
 	GodotPhysXSoftVolume3D::Params _gpu_params() const;
 	void _sync_gpu_pins(); // push pinned_render_points / pin_targets to the volume
 	void _find_contacts(float p_dt);
+	int _contact_body_of(physx::PxRigidActor *p_actor);
 	void _resolve_contacts(float p_dt);
 	void _damp_rigid_drift();
 	void _update_normals_and_bounds();
@@ -239,6 +259,8 @@ public:
 	bool prepare_step(double p_delta, const Vector3 &p_gravity, const LocalVector<AwakeBody> &p_awake_bodies, bool p_world_changed);
 	// Several bodies step at once, on the worker threads: it only reads the scene.
 	void step(double p_delta, const Vector3 &p_gravity);
+	// After the steps, one body at a time: hands the rigid bodies the push they got from this one.
+	void push_bodies();
 	void read_back(float p_dt);
 	// Feed deformed positions/normals to the render mesh.
 	void update_rendering_server(PhysicsServer3DRenderingServerHandler *p_handler);

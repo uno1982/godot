@@ -52,6 +52,8 @@ void GodotPhysXProjectSettings::register_settings() {
 #else
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/soft_body/mode", PROPERTY_HINT_ENUM, "Auto,CPU"), 0);
 #endif
+	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/soft_body/cpu_solid"), false);
+	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/soft_body/weld_seams"), true);
 }
 
 void GodotPhysXProjectSettings::read_settings() {

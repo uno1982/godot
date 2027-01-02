@@ -521,6 +521,23 @@ bool GodotPhysXSpace3D::has_awake_body_near(const AABB &p_bounds, uint32_t p_col
 	return buffer.getNbTouches() == 256; // more than fit: some may be awake
 }
 
+void GodotPhysXSpace3D::wake_bodies_near(const AABB &p_bounds) {
+	if (!px_scene || !p_bounds.is_finite()) {
+		return;
+	}
+	const AABB reach = p_bounds.grow(0.05f);
+	LocalVector<PxOverlapHit> hits;
+	hits.resize(1024);
+	PxOverlapBuffer buffer(hits.ptr(), hits.size());
+	px_scene->overlap(PxBoxGeometry(to_px(reach.size * 0.5f)), PxTransform(to_px(reach.get_center())), buffer, PxQueryFilterData(PxQueryFlag::eDYNAMIC | PxQueryFlag::eNO_BLOCK));
+	for (PxU32 i = 0; i < buffer.getNbTouches(); i++) {
+		PxRigidDynamic *body = buffer.getTouch(i).actor->is<PxRigidDynamic>();
+		if (body && !(body->getRigidBodyFlags() & PxRigidBodyFlag::eKINEMATIC) && body->isSleeping()) {
+			body->wakeUp();
+		}
+	}
+}
+
 void GodotPhysXSpace3D::step(real_t p_step) {
 	ERR_FAIL_NULL(px_scene);
 	if (p_step <= 0.0) {
@@ -665,6 +682,9 @@ void GodotPhysXSpace3D::step(real_t p_step) {
 			pool->wait_for_group_task_completion(pool->add_template_group_task(this, &GodotPhysXSpace3D::_step_soft_body, p_step, stepping_soft_bodies.size(), -1, true, SNAME("PhysXSoftBodies")));
 		} else if (!stepping_soft_bodies.is_empty()) {
 			_step_soft_body(0, p_step);
+		}
+		for (GodotPhysXSoftBody3D *sb : stepping_soft_bodies) {
+			sb->push_bodies();
 		}
 	}
 

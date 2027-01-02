@@ -75,6 +75,10 @@ public:
 		// Gas pressure as Jolt's soft bodies (n R T): each substep every face is pushed out by
 		// gas_pressure / volume * its area. 0 = off (then `pressure` above may hold the volume instead).
 		float gas_pressure = 0.0f;
+		// A solid body (build_solid): its material, Pa. They replace the compliances and pressures above.
+		float youngs_modulus = 1.0e5f;
+		float bulk_modulus = 1.0e5f;
+		float internal_damping = 0.0f; // s: how long it takes to give way; eats the bounce, not the fall or the roll
 	};
 
 	Settings settings;
@@ -87,6 +91,11 @@ public:
 	// Build from an arbitrary triangle mesh. Structural constraints follow the
 	// unique edges; bending constraints span the shared edge of adjacent tris.
 	void build_mesh(const PackedVector3Array &p_positions, const PackedInt32Array &p_indices);
+
+	// Build a body filled with tetrahedra: their edges hold its shape and each one keeps its volume. The first vertices
+	// are those of the surface (p_indices), the rest are inside.
+	void build_solid(const PackedVector3Array &p_positions, const PackedInt32Array &p_indices, const PackedInt32Array &p_tetrahedra);
+	bool is_solid() const { return !tetrahedra.is_empty(); }
 
 	// Place the rest shape into world space and seed the simulation there.
 	void reset(const Transform3D &p_xform);
@@ -108,11 +117,24 @@ public:
 	// World contacts, found once per step by the caller and enforced in every substep, so a fast vertex is held
 	// out of a surface instead of sinking in and being pushed back out afterwards (which flings its neighbors).
 	void clear_contacts();
-	void set_contact(int p_vertex, const Vector3 &p_point, const Vector3 &p_normal);
+	// p_friction: times contact_friction. p_body: in contact_bodies, or -1 for a surface that doesn't move.
+	void set_contact(int p_vertex, const Vector3 &p_point, const Vector3 &p_normal, float p_friction = 1.0f, int p_body = -1);
+	// The moving bodies among the contacts, filled by the caller. Each substep pushes those with a mass back, as Jolt's
+	// soft bodies do; the caller hands the change of their velocities on.
+	struct ContactBody {
+		Vector3 center; // of mass
+		Vector3 linear_velocity;
+		Vector3 angular_velocity;
+		float inv_mass = 0.0f; // 0: can't be pushed
+		Basis inv_inertia = Basis(0, 0, 0, 0, 0, 0, 0, 0, 0); // world axes
+		Vector3 velocity_at(const Vector3 &p_position) const { return linear_velocity + angular_velocity.cross(p_position - center); }
+	};
+	LocalVector<ContactBody> contact_bodies;
 	bool has_contact(int p_vertex) const { return p_vertex >= 0 && p_vertex < (int)contact.size() && contact[p_vertex] != 0; }
 	// True when the last step had to hold the vertex out of its contact surface (it is touching it).
 	bool is_touching(int p_vertex) const { return p_vertex >= 0 && p_vertex < (int)contact.size() && contact[p_vertex] == 2; }
 	const Vector3 &get_contact_normal(int p_vertex) const { return contact_normal[p_vertex]; }
+	Vector3 get_contact_velocity(int p_vertex) const { return contact_body[p_vertex] < 0 ? Vector3() : contact_bodies[contact_body[p_vertex]].velocity_at(positions[p_vertex]); }
 	const Vector3 &get_contact_point(int p_vertex) const { return contact_point[p_vertex]; }
 	float contact_radius = 0.0f; // distance kept from a contact surface
 	// Coulomb friction against contact surfaces, applied in each substep as Jolt's soft bodies do (Mueller et al.,
@@ -164,6 +186,8 @@ private:
 	LocalVector<uint8_t> contact; // 1 == contact plane set for this step
 	LocalVector<Vector3> contact_point;
 	LocalVector<Vector3> contact_normal;
+	LocalVector<int> contact_body;
+	LocalVector<float> contact_surface_friction;
 	LocalVector<DistanceConstraint> constraints;
 	enum ConstraintKind : uint8_t {
 		KIND_STRETCH,
@@ -171,6 +195,12 @@ private:
 		KIND_BEND,
 	};
 	LocalVector<ConstraintKind> constraint_kinds; // apart from constraints, which the solver loop reads
+	struct Tetrahedron {
+		int v[4] = {};
+		float rest = 0.0f; // 6 x its volume
+	};
+	LocalVector<Tetrahedron> tetrahedra;
+	LocalVector<float> edge_stiffness; // of a solid body's constraints, for a Young's modulus of 1 Pa
 	float _compliance_of(ConstraintKind p_kind) const;
 	LocalVector<int> indices;
 
@@ -184,6 +214,9 @@ private:
 	void _finalize();
 	void _apply_aero(float p_dt, const Vector3 &p_wind);
 	void _solve_volume(float p_sdt);
+	void _solve_tetrahedra(float p_sdt);
+	void _solve_solid_edges(float p_sdt);
+	void _solve_contact(int p_vertex, float p_inv_sdt);
 	void _apply_gas_pressure(float p_sdt);
 	float _mesh_volume(const LocalVector<Vector3> &p_pos) const;
 };

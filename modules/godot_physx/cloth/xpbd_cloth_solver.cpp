@@ -45,8 +45,13 @@ void XPBDClothSolver::clear() {
 	contact.clear();
 	contact_point.clear();
 	contact_normal.clear();
+	contact_body.clear();
+	contact_bodies.clear();
+	contact_surface_friction.clear();
 	constraints.clear();
 	constraint_kinds.clear();
+	tetrahedra.clear();
+	edge_stiffness.clear();
 	indices.clear();
 	cols = 0;
 	rows = 0;
@@ -117,6 +122,12 @@ float XPBDClothSolver::_compliance_of(ConstraintKind p_kind) const {
 }
 
 void XPBDClothSolver::update_compliances() {
+	if (is_solid()) {
+		for (uint32_t i = 0; i < constraints.size(); i++) {
+			constraints[i].compliance = 1.0f / (edge_stiffness[i] * MAX(settings.youngs_modulus, 1.0f));
+		}
+		return;
+	}
 	for (uint32_t i = 0; i < constraints.size(); i++) {
 		constraints[i].compliance = _compliance_of(constraint_kinds[i]);
 	}
@@ -129,6 +140,9 @@ void XPBDClothSolver::set_rest_length_scale(float p_scale) {
 	const float rel = p_scale / applied_rest_scale;
 	for (uint32_t i = 0; i < constraints.size(); i++) {
 		constraints[i].rest *= rel;
+	}
+	for (Tetrahedron &tetrahedron : tetrahedra) {
+		tetrahedron.rest *= rel * rel * rel;
 	}
 	applied_rest_scale = p_scale;
 }
@@ -273,6 +287,93 @@ void XPBDClothSolver::build_mesh(const PackedVector3Array &p_positions, const Pa
 	_finalize();
 }
 
+void XPBDClothSolver::build_solid(const PackedVector3Array &p_positions, const PackedInt32Array &p_indices, const PackedInt32Array &p_tetrahedra) {
+	clear();
+	const int n = p_positions.size();
+	if (n < 4 || p_indices.size() < 12 || p_tetrahedra.size() < 4) {
+		return;
+	}
+	rest_positions.resize(n);
+	for (int i = 0; i < n; i++) {
+		rest_positions[i] = p_positions[i];
+	}
+	indices.resize(p_indices.size());
+	for (int i = 0; i < (int)p_indices.size(); i++) {
+		indices[i] = p_indices[i];
+	}
+
+	HashMap<uint64_t, uint32_t> edges; // packed (min,max) -> its constraint
+	auto edge = [&](int p_a, int p_b) -> uint32_t {
+		const uint64_t key = ((uint64_t)MAX(p_a, p_b) << 32) | (uint32_t)MIN(p_a, p_b);
+		const HashMap<uint64_t, uint32_t>::ConstIterator found = edges.find(key);
+		if (found) {
+			return found->value;
+		}
+		const uint32_t index = constraints.size();
+		edges[key] = index;
+		_add_constraint(p_a, p_b, KIND_STRETCH);
+		edge_stiffness.push_back(0.0f);
+		return index;
+	};
+
+	LocalVector<float> mass; // for a density of 1
+	mass.resize(n);
+	for (int i = 0; i < n; i++) {
+		mass[i] = 0.0f;
+	}
+	float total_volume = 0.0f;
+	for (int t = 0; t + 3 < (int)p_tetrahedra.size(); t += 4) {
+		Tetrahedron tetrahedron;
+		for (int k = 0; k < 4; k++) {
+			tetrahedron.v[k] = p_tetrahedra[t + k];
+		}
+		const Vector3 &o = rest_positions[tetrahedron.v[0]];
+		tetrahedron.rest = (rest_positions[tetrahedron.v[1]] - o).cross(rest_positions[tetrahedron.v[2]] - o).dot(rest_positions[tetrahedron.v[3]] - o);
+		if (tetrahedron.rest < 0.0f) {
+			SWAP(tetrahedron.v[2], tetrahedron.v[3]);
+			tetrahedron.rest = -tetrahedron.rest;
+		}
+		if (tetrahedron.rest < 1.0e-12f) {
+			continue; // flat
+		}
+		const float volume = tetrahedron.rest / 6.0f;
+		total_volume += volume;
+		for (int a = 0; a < 4; a++) {
+			mass[tetrahedron.v[a]] += volume * 0.25f;
+			for (int b = a + 1; b < 4; b++) {
+				// Springs along the six edges that stretch as hard as the material would: sum(k L^2 cos^4) = E V.
+				const uint32_t c = edge(tetrahedron.v[a], tetrahedron.v[b]);
+				edge_stiffness[c] += volume / (1.2f * MAX(constraints[c].rest * constraints[c].rest, 1.0e-10f));
+			}
+		}
+		tetrahedra.push_back(tetrahedron);
+	}
+	if (tetrahedra.is_empty()) {
+		clear();
+		return;
+	}
+	// A surface vertex or edge that only flat tetrahedra had still needs holding.
+	const float mean_volume = total_volume / (float)tetrahedra.size();
+	float min_edge = 1.0e20f;
+	for (uint32_t t = 0; t + 2 < indices.size(); t += 3) {
+		for (int e = 0; e < 3; e++) {
+			const uint32_t c = edge(indices[t + e], indices[t + (e + 1) % 3]);
+			min_edge = MIN(min_edge, constraints[c].rest);
+			if (edge_stiffness[c] == 0.0f) {
+				edge_stiffness[c] = mean_volume / (1.2f * MAX(constraints[c].rest * constraints[c].rest, 1.0e-10f));
+			}
+		}
+	}
+	thickness = 0.5f * min_edge;
+	_finalize();
+	const float min_mass = 0.1f * total_volume / (float)n;
+	for (int i = 0; i < n; i++) {
+		base_inv_mass[i] = 1.0f / MAX(mass[i], min_mass);
+		inv_mass[i] = base_inv_mass[i];
+	}
+	update_compliances();
+}
+
 void XPBDClothSolver::_finalize() {
 	const int n = rest_positions.size();
 	positions.resize(n);
@@ -286,6 +387,8 @@ void XPBDClothSolver::_finalize() {
 	contact.resize(n);
 	contact_point.resize(n);
 	contact_normal.resize(n);
+	contact_body.resize(n);
+	contact_surface_friction.resize(n);
 	for (int i = 0; i < n; i++) {
 		contact[i] = 0;
 	}
@@ -343,6 +446,61 @@ void XPBDClothSolver::_apply_gas_pressure(float p_sdt) {
 		velocities[a] += impulse * inv_mass[a];
 		velocities[b] += impulse * inv_mass[b];
 		velocities[c] += impulse * inv_mass[c];
+	}
+}
+
+// The springs of a solid body, with XPBD's Rayleigh damping (Macklin et al. 2016): it resists the part of the motion that
+// changes an edge's length, so a body that only falls or rolls isn't slowed.
+void XPBDClothSolver::_solve_solid_edges(float p_sdt) {
+	const float gamma = settings.internal_damping / p_sdt;
+	for (const DistanceConstraint &c : constraints) {
+		const float wa = inv_mass[c.a];
+		const float wb = inv_mass[c.b];
+		const float w = wa + wb;
+		if (w == 0.0f) {
+			continue;
+		}
+		Vector3 d = positions[c.a] - positions[c.b];
+		const float len = d.length();
+		if (len < 1.0e-9f) {
+			continue;
+		}
+		d /= len;
+		const float moved = (float)d.dot((positions[c.a] - prev[c.a]) - (positions[c.b] - prev[c.b]));
+		const float dlambda = (c.rest - len - gamma * moved) / ((1.0f + gamma) * w + c.compliance / (p_sdt * p_sdt));
+		positions[c.a] += d * (dlambda * wa);
+		positions[c.b] -= d * (dlambda * wb);
+	}
+}
+
+// Each tetrahedron keeps its signed volume, so one pushed inside out comes back.
+void XPBDClothSolver::_solve_tetrahedra(float p_sdt) {
+	// Energy K / 2 * (V - V0)^2 / V0, written for 6 V: compliance = 36 V0 / K = 6 * (6 V0) / K.
+	const float compliance_scale = 6.0f / (MAX(settings.bulk_modulus, 1.0f) * p_sdt * p_sdt);
+	const float gamma = settings.internal_damping / p_sdt;
+	for (const Tetrahedron &t : tetrahedra) {
+		const Vector3 &o = positions[t.v[0]];
+		const Vector3 a = positions[t.v[1]] - o;
+		const Vector3 b = positions[t.v[2]] - o;
+		const Vector3 c = positions[t.v[3]] - o;
+		const Vector3 ga = b.cross(c);
+		const Vector3 gb = c.cross(a);
+		const Vector3 gc = a.cross(b);
+		const Vector3 go = -(ga + gb + gc);
+		const float wo = inv_mass[t.v[0]];
+		const float wa = inv_mass[t.v[1]];
+		const float wb = inv_mass[t.v[2]];
+		const float wc = inv_mass[t.v[3]];
+		const float w = wo * go.length_squared() + wa * ga.length_squared() + wb * gb.length_squared() + wc * gc.length_squared();
+		if (w <= 0.0f) {
+			continue;
+		}
+		const float moved = (float)(go.dot(o - prev[t.v[0]]) + ga.dot(positions[t.v[1]] - prev[t.v[1]]) + gb.dot(positions[t.v[2]] - prev[t.v[2]]) + gc.dot(positions[t.v[3]] - prev[t.v[3]]));
+		const float dlambda = (t.rest - (float)a.dot(ga) - gamma * moved) / ((1.0f + gamma) * w + t.rest * compliance_scale);
+		positions[t.v[0]] += go * (dlambda * wo);
+		positions[t.v[1]] += ga * (dlambda * wa);
+		positions[t.v[2]] += gb * (dlambda * wb);
+		positions[t.v[3]] += gc * (dlambda * wc);
 	}
 }
 
@@ -447,15 +605,18 @@ void XPBDClothSolver::clear_contacts() {
 	for (uint32_t i = 0; i < contact.size(); i++) {
 		contact[i] = 0;
 	}
+	contact_bodies.clear();
 }
 
-void XPBDClothSolver::set_contact(int p_vertex, const Vector3 &p_point, const Vector3 &p_normal) {
+void XPBDClothSolver::set_contact(int p_vertex, const Vector3 &p_point, const Vector3 &p_normal, float p_friction, int p_body) {
 	if (p_vertex < 0 || p_vertex >= (int)contact.size()) {
 		return;
 	}
 	contact[p_vertex] = 1; // 2 once a substep holds the vertex against it
 	contact_point[p_vertex] = p_point;
 	contact_normal[p_vertex] = p_normal;
+	contact_body[p_vertex] = p_body;
+	contact_surface_friction[p_vertex] = p_friction;
 }
 
 void XPBDClothSolver::_apply_aero(float p_dt, const Vector3 &p_wind) {
@@ -505,6 +666,40 @@ void XPBDClothSolver::_apply_aero(float p_dt, const Vector3 &p_wind) {
 	}
 }
 
+// Jolt's contact (SoftBodyMotionProperties::ApplyCollisionConstraintsAndUpdateVelocities): the vertex is moved out of the
+// surface, and loses the speed it has against it along the normal and by friction, sharing it with a body that has a mass.
+void XPBDClothSolver::_solve_contact(int p_vertex, float p_inv_sdt) {
+	Vector3 &position = positions[p_vertex];
+	const Vector3 &normal = contact_normal[p_vertex];
+	const float depth = contact_radius - (float)(position - contact_point[p_vertex]).dot(normal);
+	if (depth <= 0.0f) {
+		return;
+	}
+	position += normal * depth; // the next substep starts here, so this doesn't become speed
+	contact[p_vertex] = 2; // touching
+	ContactBody *body = contact_body[p_vertex] < 0 ? nullptr : &contact_bodies[contact_body[p_vertex]];
+	const Vector3 relative = body ? velocities[p_vertex] - body->velocity_at(position) : velocities[p_vertex];
+	const Vector3 along_normal = normal * normal.dot(relative);
+	const Vector3 sliding = relative - along_normal;
+	const float sliding_speed = sliding.length();
+	Vector3 change = along_normal; // no restitution
+	if (sliding_speed > 1.0e-9f) {
+		change += sliding * MIN(contact_friction * contact_surface_friction[p_vertex] * depth * p_inv_sdt / sliding_speed, 1.0f);
+	}
+	if (!body || body->inv_mass <= 0.0f) {
+		velocities[p_vertex] -= change;
+		return;
+	}
+	const Vector3 arm = position - body->center;
+	const Vector3 arm_cross_normal = arm.cross(normal);
+	const float w1 = inv_mass[p_vertex];
+	const float w2 = body->inv_mass + (float)arm_cross_normal.dot(body->inv_inertia.xform(arm_cross_normal));
+	const Vector3 impulse = change / (w1 + w2);
+	velocities[p_vertex] -= impulse * w1;
+	body->linear_velocity += impulse * body->inv_mass;
+	body->angular_velocity += body->inv_inertia.xform(arm.cross(impulse));
+}
+
 void XPBDClothSolver::step(float p_dt, const Vector3 &p_gravity, const Vector3 &p_wind) {
 	const int n = positions.size();
 	if (n == 0 || p_dt <= 0.0f) {
@@ -515,6 +710,17 @@ void XPBDClothSolver::step(float p_dt, const Vector3 &p_gravity, const Vector3 &
 	const float vel_retain = MAX(1.0f - settings.damping * p_dt, 0.0f);
 
 	_apply_aero(p_dt, p_wind);
+
+	// Solve around the body, as Jolt does: a substep moves a vertex by less than what a float can tell apart 100 m from
+	// the world's origin, and gravity would be rounded away.
+	const Vector3 origin = positions[0];
+	for (int i = 0; i < n; i++) {
+		positions[i] -= origin;
+		contact_point[i] -= origin;
+	}
+	for (ContactBody &body : contact_bodies) {
+		body.center -= origin;
+	}
 
 	for (int i = 0; i < n; i++) {
 		pin_from[i] = positions[i];
@@ -531,7 +737,7 @@ void XPBDClothSolver::step(float p_dt, const Vector3 &p_gravity, const Vector3 &
 				const Vector3 &target = pin_target[i];
 				if (!Math::is_nan(target.x)) {
 					// Move the pin to its anchor at its own speed: a jump in the first substep flings its neighbors.
-					positions[i] = pin_from[i].lerp(target, pin_t);
+					positions[i] = pin_from[i].lerp(target - origin, pin_t);
 				}
 				continue;
 			}
@@ -541,7 +747,7 @@ void XPBDClothSolver::step(float p_dt, const Vector3 &p_gravity, const Vector3 &
 
 		// One Gauss-Seidel pass over the distance constraints (small-steps XPBD:
 		// lambda resets each substep, so its accumulation term drops out).
-		for (uint32_t ci = 0; ci < constraints.size(); ci++) {
+		for (uint32_t ci = 0; ci < constraints.size() && !is_solid(); ci++) {
 			const DistanceConstraint &c = constraints[ci];
 			const float wa = inv_mass[c.a];
 			const float wb = inv_mass[c.b];
@@ -564,6 +770,10 @@ void XPBDClothSolver::step(float p_dt, const Vector3 &p_gravity, const Vector3 &
 
 		// Optional closed-mesh volume/pressure constraint (soft bodies).
 		_solve_volume(sdt);
+		if (is_solid()) {
+			_solve_solid_edges(sdt);
+			_solve_tetrahedra(sdt);
+		}
 
 		// Contact planes: keep each vertex on the outside of the surface it touched at the start of the step.
 		for (int i = 0; i < n && !contact_after_velocity; i++) {
@@ -600,22 +810,16 @@ void XPBDClothSolver::step(float p_dt, const Vector3 &p_gravity, const Vector3 &
 				if (!contact[i] || inv_mass[i] == 0.0f) {
 					continue;
 				}
-				const Vector3 &cn = contact_normal[i];
-				const float d = (positions[i] - contact_point[i]).dot(cn) - contact_radius;
-				if (d >= 0.0f) {
-					continue;
-				}
-				positions[i] -= cn * d; // the next substep starts here, so this doesn't become speed
-				contact[i] = 2; // touching
-				Vector3 &v = velocities[i];
-				const float vn = v.dot(cn);
-				const Vector3 vt = v - cn * vn;
-				const float vt_len = vt.length();
-				if (vt_len > 1.0e-9f) {
-					v -= vt * MIN(contact_friction * -d * inv_sdt / vt_len, 1.0f); // Coulomb friction
-				}
-				v -= cn * vn; // no restitution
+				_solve_contact(i, inv_sdt);
 			}
 		}
+	}
+
+	for (int i = 0; i < n; i++) {
+		positions[i] += origin;
+		contact_point[i] += origin;
+	}
+	for (ContactBody &body : contact_bodies) {
+		body.center += origin;
 	}
 }

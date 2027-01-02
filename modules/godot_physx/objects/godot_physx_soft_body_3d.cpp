@@ -30,9 +30,11 @@
 
 #include "godot_physx_soft_body_3d.h"
 
+#include "../godot_physx_conversions.h"
 #include "../godot_physx_project_settings.h"
 #include "../spaces/godot_physx_direct_state_3d.h"
 #include "../spaces/godot_physx_space_3d.h"
+#include "godot_physx_body_3d.h"
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
@@ -42,6 +44,11 @@
 #include "servers/physics_3d/physics_server_3d.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_enums.h"
+
+#include <PxPhysicsAPI.h>
+#include <extensions/PxTetMakerExt.h>
+
+using namespace physx;
 
 GodotPhysXSoftBody3D::~GodotPhysXSoftBody3D() {
 	pending_rebuilds.erase(this);
@@ -56,6 +63,9 @@ void GodotPhysXSoftBody3D::set_space(GodotPhysXSpace3D *p_space) {
 		return;
 	}
 	if (space) {
+		if (mesh_ready && !using_gpu) {
+			space->wake_bodies_near(bounds); // what slept on this one would hang in the air
+		}
 		space->unregister_soft_body(this);
 	}
 	// The GPU volume is bound to a scene; drop it on space change and let the
@@ -92,7 +102,7 @@ void GodotPhysXSoftBody3D::_apply_solver_settings() {
 	s.bending = false;
 	s.quad_shear = true;
 	s.stretch_compliance = sdt * sdt * (1.0f / k - 1.0f) * w1_plus_w2;
-	s.damping = MAX((float)damping_coefficient, 0.0f);
+	s.damping = MAX((float)damping_coefficient, 0.0f) / (float)s.substeps; // the solver applies it in every substep
 	s.drag = MAX((float)drag_coefficient, 0.0f);
 	s.lift = 0.0f;
 	// Only a guard against blow-ups, as Jolt's 500 m/s: fast vertices are swept for contacts (_resolve_contacts).
@@ -101,6 +111,19 @@ void GodotPhysXSoftBody3D::_apply_solver_settings() {
 	// balances gravity and its edges, and a squeezed body pushes back harder.
 	s.pressure = 0.0f;
 	s.gas_pressure = MAX((float)pressure_coefficient, 0.0f);
+	if (solver.is_solid()) {
+		// The GPU volume stays softer than the material it's given, as its iterations run out first. This solver gets
+		// there, so it takes a softer one: the two are then alike for a soft body, and a stiff one is stiffer here.
+		const float k01 = CLAMP((float)linear_stiffness, 0.0f, 1.0f);
+		s.youngs_modulus = Math::lerp(1.0e3f, 2.5e6f, k01 * k01);
+		const float poisson_ratio = Math::lerp(0.05f, 0.45f, CLAMP((float)pressure_coefficient / 100.0f, 0.0f, 1.0f));
+		s.bulk_modulus = s.youngs_modulus / (3.0f * (1.0f - 2.0f * poisson_ratio));
+		// As on the GPU, damping_coefficient acts inside the body and leaves its fall alone: the default (0.01) lands like
+		// a stuffed toy, 0 springs back in full.
+		s.internal_damping = MIN(6.0f * MAX((float)damping_coefficient, 0.0f), 0.5f);
+		s.damping = 0.0f;
+		s.gas_pressure = 0.0f;
+	}
 	if (mesh_ready) {
 		const float area = solver.rest_surface_area();
 		s.density = area > CMP_EPSILON ? MAX((float)total_mass, 0.001f) / area : 0.2f;
@@ -183,28 +206,57 @@ void GodotPhysXSoftBody3D::_rebuild_from_mesh(bool p_keep_state) {
 	visual_vertex_count = vertices.size();
 	map_visual_to_physics.resize(visual_vertex_count);
 
-	// Weld coincident render vertices (UV/normal seams) to one solver vertex.
-	HashMap<Vector3, uint32_t> unique;
+	// Weld coincident render vertices (UV/normal seams) to one solver vertex. The two sides of a seam may differ by a
+	// rounding error (BoxMesh's do), which would leave the body split along it: hence the tolerance. Without the
+	// weld_seams project setting a hollow CPU body gets the exact weld of Godot's Jolt soft bodies.
+	AABB extents(vertices[0], Vector3());
+	for (const Vector3 &v : vertices) {
+		extents.expand_to(v);
+	}
+	const real_t seam_tolerance = MAX(extents.get_longest_axis_size() * (real_t)1.0e-5, (real_t)1.0e-7);
 	PackedVector3Array welded;
-	for (uint32_t i = 0; i < visual_vertex_count; i++) {
-		const Vector3 &v = vertices[i];
-		HashMap<Vector3, uint32_t>::Iterator e = unique.find(v);
-		uint32_t id;
-		if (e) {
-			id = e->value;
-		} else {
-			id = welded.size();
-			unique[v] = id;
-			welded.push_back(v);
-		}
-		map_visual_to_physics[i] = id;
-	}
-
 	PackedInt32Array welded_indices;
-	welded_indices.resize(indices.size());
-	for (int i = 0; i < indices.size(); i++) {
-		welded_indices.write[i] = (int32_t)map_visual_to_physics[indices[i]];
-	}
+	auto weld = [&](real_t tolerance) {
+		welded.clear();
+		HashMap<Vector3i, LocalVector<uint32_t>> cells; // welded vertices by position, in cells much larger than the tolerance
+		const real_t cell_size = seam_tolerance * 100.0;
+		for (uint32_t i = 0; i < visual_vertex_count; i++) {
+			const Vector3 &v = vertices[i];
+			const Vector3 from = (v - extents.position - Vector3(tolerance, tolerance, tolerance)) / cell_size;
+			const Vector3 to = (v - extents.position + Vector3(tolerance, tolerance, tolerance)) / cell_size;
+			const Vector3i low(from.floor());
+			const Vector3i high(to.floor());
+			int id = -1;
+			for (int x = low.x; x <= high.x && id < 0; x++) {
+				for (int y = low.y; y <= high.y && id < 0; y++) {
+					for (int z = low.z; z <= high.z && id < 0; z++) {
+						const HashMap<Vector3i, LocalVector<uint32_t>>::ConstIterator cell = cells.find(Vector3i(x, y, z));
+						if (!cell) {
+							continue;
+						}
+						for (const uint32_t other : cell->value) {
+							if (welded[other].distance_squared_to(v) <= tolerance * tolerance) {
+								id = (int)other;
+								break;
+							}
+						}
+					}
+				}
+			}
+			if (id < 0) {
+				id = welded.size();
+				welded.push_back(v);
+				cells[Vector3i(((v - extents.position) / cell_size).floor())].push_back((uint32_t)id);
+			}
+			map_visual_to_physics[i] = (uint32_t)id;
+		}
+
+		welded_indices.resize(indices.size());
+		for (int i = 0; i < indices.size(); i++) {
+			welded_indices.write[i] = (int32_t)map_visual_to_physics[indices[i]];
+		}
+	};
+	weld(seam_tolerance);
 
 	// GPU path first (per-body Auto): a PxDeformableVolume if the mesh cooks and
 	// CUDA is up. Only once the node has handed us its world transform -- a
@@ -219,7 +271,12 @@ void GodotPhysXSoftBody3D::_rebuild_from_mesh(bool p_keep_state) {
 	}
 
 	_apply_solver_settings(); // which constraints build_mesh makes
-	solver.build_mesh(welded, welded_indices);
+	if (!_try_build_solid(welded, welded_indices)) {
+		if (!(bool)GLOBAL_GET("physics/physx_3d/soft_body/weld_seams")) {
+			weld(0.0);
+		}
+		solver.build_mesh(welded, welded_indices);
+	}
 	if (!solver.is_built()) {
 		return;
 	}
@@ -267,6 +324,75 @@ GodotPhysXSoftVolume3D::Params GodotPhysXSoftBody3D::_gpu_params() const {
 	p.sleep_speed = may_sleep ? (float)space->get_sleep_threshold_linear() : 0.0f;
 	p.time_before_sleep = space ? (float)space->get_time_before_sleep() : 0.5f;
 	return p;
+}
+
+// Whether every edge joins two triangles: a mesh with an inside.
+static bool _is_closed(const PackedInt32Array &p_indices) {
+	HashMap<uint64_t, int> edges;
+	for (int t = 0; t + 2 < p_indices.size(); t += 3) {
+		for (int e = 0; e < 3; e++) {
+			const int a = p_indices[t + e];
+			const int b = p_indices[t + (e + 1) % 3];
+			if (a != b) {
+				edges[((uint64_t)MAX(a, b) << 32) | (uint32_t)MIN(a, b)]++;
+			}
+		}
+	}
+	for (const KeyValue<uint64_t, int> &edge : edges) {
+		if (edge.value < 2) {
+			return false;
+		}
+	}
+	return !edges.is_empty();
+}
+
+// Fills the mesh with tetrahedra if the node metadata "physx_soft_solid", or without it the project setting, asks for it.
+bool GodotPhysXSoftBody3D::_try_build_solid(const PackedVector3Array &p_welded, const PackedInt32Array &p_indices) {
+	const Object *obj = instance_id.is_valid() ? ObjectDB::get_instance(instance_id) : nullptr;
+	const bool own_choice = obj && obj->has_meta("physx_soft_solid");
+	// Read live, as the mode: a change takes effect on the next rebuild.
+	if (!(own_choice ? (bool)obj->get_meta("physx_soft_solid") : (bool)GLOBAL_GET("physics/physx_3d/soft_body/cpu_solid"))) {
+		return false;
+	}
+	if (!own_choice && !_is_closed(p_indices)) {
+		return false; // a sheet: the project setting isn't meant for it
+	}
+	LocalVector<PxVec3> points;
+	points.resize(p_welded.size());
+	for (int i = 0; i < p_welded.size(); i++) {
+		points[i] = to_px(p_welded[i]);
+	}
+	PxSimpleTriangleMesh surface;
+	surface.points.count = points.size();
+	surface.points.stride = sizeof(PxVec3);
+	surface.points.data = points.ptr();
+	surface.triangles.count = p_indices.size() / 3;
+	surface.triangles.stride = 3 * sizeof(int32_t);
+	surface.triangles.data = p_indices.ptr();
+	PxArray<PxVec3> vertices;
+	PxArray<PxU32> tetrahedra;
+	bool made = _is_closed(p_indices) && PxTetMaker::createConformingTetrahedronMesh(surface, vertices, tetrahedra) && vertices.size() >= points.size();
+	for (uint32_t i = 0; made && i < points.size(); i++) {
+		made = (vertices[i] - points[i]).magnitudeSquared() < 1.0e-8f;
+	}
+	if (made) {
+		PackedVector3Array positions;
+		positions.resize(vertices.size());
+		for (uint32_t i = 0; i < vertices.size(); i++) {
+			positions.write[i] = to_godot(vertices[i]);
+		}
+		PackedInt32Array indices;
+		indices.resize(tetrahedra.size());
+		for (uint32_t i = 0; i < tetrahedra.size(); i++) {
+			indices.write[i] = (int32_t)tetrahedra[i];
+		}
+		solver.build_solid(positions, p_indices, indices);
+	}
+	if (!solver.is_built()) {
+		WARN_PRINT("PhysX: a solid SoftBody3D has a mesh that can't be filled with tetrahedra (it has to be closed); it stays hollow.");
+		return false;
+	}
+	return true;
 }
 
 bool GodotPhysXSoftBody3D::_try_build_gpu(const PackedVector3Array &p_welded, const PackedInt32Array &p_indices) {
@@ -356,6 +482,9 @@ void GodotPhysXSoftBody3D::set_transform(const Transform3D &p_transform) {
 		}
 	}
 	const bool first_placement = !placed;
+	if (space && mesh_ready && placed && !using_gpu) {
+		space->wake_bodies_near(bounds);
+	}
 	transform = p_transform;
 	placed = true;
 	wake_up();
@@ -568,6 +697,67 @@ void GodotPhysXSoftBody3D::_update_normals_and_bounds() {
 // fastest vertex can travel this frame. The solver keeps every vertex out of its surface in each substep, as Jolt does: left to sink in during
 // the step and pushed back out after it, a resting body would be squeezed and released every frame, which walks and
 // spins it in place.
+int GodotPhysXSoftBody3D::_contact_body_of(PxRigidActor *p_actor) {
+	PxRigidDynamic *dyn = p_actor ? p_actor->is<PxRigidDynamic>() : nullptr;
+	if (!dyn) {
+		return -1;
+	}
+	const bool kinematic = dyn->getRigidBodyFlags() & PxRigidBodyFlag::eKINEMATIC;
+	if (kinematic && !solver.is_solid()) {
+		return -1; // Jolt's soft bodies take an animated surface as one that stands still; a solid body is carried along
+	}
+	for (uint32_t i = 0; i < pushed_bodies.size(); i++) {
+		if (pushed_bodies[i].body == dyn) {
+			return (int)i;
+		}
+	}
+	XPBDClothSolver::ContactBody body;
+	const PxTransform mass_pose = dyn->getGlobalPose() * dyn->getCMassLocalPose();
+	body.center = to_godot(mass_pose.p);
+	body.linear_velocity = to_godot(dyn->getLinearVelocity());
+	body.angular_velocity = to_godot(dyn->getAngularVelocity());
+	const GodotPhysXBody3D *owner = static_cast<const GodotPhysXBody3D *>(dyn->userData);
+	// One whose mask leaves this soft body out isn't pushed, as on Jolt.
+	if (!kinematic && (!owner || (owner->get_collision_mask() & collision_layer))) {
+		body.inv_mass = dyn->getInvMass();
+		const PxVec3 inertia = dyn->getMassSpaceInvInertiaTensor();
+		const Basis axes(to_godot(mass_pose.q));
+		body.inv_inertia = axes * Basis::from_scale(to_godot(inertia)) * axes.transposed();
+	}
+	pushed_bodies.push_back({ dyn, body.linear_velocity, body.angular_velocity });
+	solver.contact_bodies.push_back(body);
+	return (int)pushed_bodies.size() - 1;
+}
+
+void GodotPhysXSoftBody3D::push_bodies() {
+	for (uint32_t i = 0; i < pushed_bodies.size() && i < solver.contact_bodies.size(); i++) {
+		const XPBDClothSolver::ContactBody &after = solver.contact_bodies[i];
+		PxRigidDynamic *dyn = pushed_bodies[i].body;
+		if (after.inv_mass <= 0.0f) {
+			continue;
+		}
+		const bool asleep = dyn->isSleeping();
+		if (asleep && !moving) {
+			continue; // a soft body at rest lets what it rests on, or what rests on it, sleep
+		}
+		PxVec3 linear = to_px(after.linear_velocity - pushed_bodies[i].linear_velocity);
+		PxVec3 angular = to_px(after.angular_velocity - pushed_bodies[i].angular_velocity);
+		const PxRigidDynamicLockFlags locks = dyn->getRigidDynamicLockFlags();
+		for (int axis = 0; axis < 3; axis++) {
+			if (locks & PxRigidDynamicLockFlag::Enum(PxRigidDynamicLockFlag::eLOCK_LINEAR_X << axis)) {
+				linear[axis] = 0.0f;
+			}
+			if (locks & PxRigidDynamicLockFlag::Enum(PxRigidDynamicLockFlag::eLOCK_ANGULAR_X << axis)) {
+				angular[axis] = 0.0f;
+			}
+		}
+		// (added to what it has now: another soft body may have pushed it too)
+		dyn->setLinearVelocity(dyn->getLinearVelocity() + linear, asleep);
+		dyn->setAngularVelocity(dyn->getAngularVelocity() + angular, asleep);
+	}
+	pushed_bodies.clear(); // they may be gone by the next step
+}
+
 void GodotPhysXSoftBody3D::_find_contacts(float p_dt) {
 	solver.clear_contacts();
 	contact_reach = 0.0f;
@@ -586,11 +776,12 @@ void GodotPhysXSoftBody3D::_find_contacts(float p_dt) {
 	// query, and missing its surface on some frames lets it sink and be pushed back out (Jolt finds the nearest surface
 	// whatever its distance).
 	contact_reach = 2.0f * POINT_RADIUS + MIN(Math::sqrt(fastest_sq) * p_dt * 1.5f, 0.5f);
-	space->get_direct_state()->find_point_contacts(solver.get_positions(), contact_reach, collision_mask, collision_exceptions, contact_planes);
+	space->get_direct_state()->find_point_contacts(solver.get_positions(), contact_reach, collision_mask, collision_exceptions, contact_planes, &contact_actors, &contact_frictions);
+	pushed_bodies.clear();
 	for (uint32_t i = 0; i < contact_planes.size(); i++) {
 		const Plane &plane = contact_planes[i];
 		if (!plane.normal.is_zero_approx() && !solver.is_pinned((int)i)) {
-			solver.set_contact((int)i, plane.get_center(), plane.normal);
+			solver.set_contact((int)i, plane.get_center(), plane.normal, MIN(contact_frictions[i], 1.0f), _contact_body_of(contact_actors[i]));
 		}
 	}
 }
@@ -647,6 +838,7 @@ void GodotPhysXSoftBody3D::_resolve_contacts(float p_dt) {
 
 void GodotPhysXSoftBody3D::_fall_asleep() {
 	sleeping = true;
+	moving = false;
 	for (Vector3 &v : solver.velocities_mut()) {
 		v = Vector3();
 	}
@@ -767,7 +959,8 @@ void GodotPhysXSoftBody3D::step(double p_delta, const Vector3 &p_gravity) {
 	for (const Vector3 &v : solver.get_velocities()) {
 		fastest_sq = MAX(fastest_sq, v.length_squared());
 	}
-	if (disturbed || !can_sleep || !GodotPhysXProjectSettings::allow_sleep || fastest_sq >= threshold * threshold) {
+	moving = fastest_sq >= threshold * threshold;
+	if (disturbed || !can_sleep || !GodotPhysXProjectSettings::allow_sleep || moving) {
 		rest_time = 0.0f;
 		return;
 	}
@@ -808,6 +1001,12 @@ void GodotPhysXSoftBody3D::_damp_rigid_drift() {
 	const int n = solver.vertex_count();
 	if (n < 2) {
 		return;
+	}
+	// Nor one that a moving surface carries.
+	for (int i = 0; i < n; i++) {
+		if (solver.is_touching(i) && solver.get_contact_velocity(i).length_squared() > 1.0e-4f) {
+			return;
+		}
 	}
 	Vector3 com;
 	Vector3 com_vel;

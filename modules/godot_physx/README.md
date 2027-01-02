@@ -1392,9 +1392,28 @@ Each soft body resolves independently to one of two paths:
   with the rigid body surface nearest to it. Soft bodies do
   **not** collide with each other on this path (same as Jolt and Godot Physics).
 
-The CPU path follows Godot's Jolt soft bodies: `pressure_coefficient` is a gas
-pressure, and points are 1 cm in radius with a friction of 1. Bodies step in
-parallel on the worker threads.
+By default the CPU path acts as Godot's Jolt soft bodies do: a hollow skin with
+`pressure_coefficient` as a gas pressure, points of 1 cm in radius that take the
+friction of the surface they touch (1 at most), and rigid bodies that are pushed
+by it. Bodies step in parallel on the worker threads. One difference: vertices that
+only a rounding error keeps apart are joined. Jolt's aren't, so a subdivided
+`BoxMesh` splits along its edges there. Turn `physics/physx_3d/soft_body/weld_seams`
+off for that exact behavior (GPU and solid bodies always join them).
+
+A hollow skin has nothing inside, so its thin parts fold into the rest when it's
+squeezed. `physics/physx_3d/soft_body/cpu_solid` (off by default) goes further than
+Jolt: it fills every CPU soft body with a closed mesh with tetrahedra, as on the
+GPU. A solid body
+
+- keeps its shape and springs back, with the GPU body's softness at low stiffness
+  (at a high `linear_stiffness` it gets firmer than the GPU one);
+- lands like a stuffed toy: `damping_coefficient` acts inside it and doesn't slow
+  its fall. 0 makes it springy, 0.05 dull;
+- is carried along by moving surfaces (a conveyor of `AnimatableBody3D` rollers).
+
+Open meshes, such as sheets, stay as they are. The node metadata
+`physx_soft_solid` = `true` or `false` overrides the setting for one body (a balloon
+wants to stay hollow). A solid body costs about 40 % more. The GPU path ignores both.
 
 On both paths a body at rest falls asleep. It wakes for an impulse, a changed
 property, a body moving at it, or its support moving or going away.

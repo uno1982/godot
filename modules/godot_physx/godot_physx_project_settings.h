@@ -106,6 +106,19 @@ public:
 	// override is available as node metadata "physx_soft_mode" = "cpu"/"gpu".
 	inline static int soft_body_mode = 0;
 
+	// physics/physx_3d/soft_body/cpu_solid (read when a body is built, not kept here)
+	//
+	// Fill soft bodies on the CPU solver with tetrahedra, so they keep their
+	// shape as GPU ones do, instead of a hollow skin as Jolt's. Per-body override:
+	// node metadata "physx_soft_solid" = true/false.
+
+	// physics/physx_3d/soft_body/weld_seams (read when a body is built, not kept here)
+	//
+	// Join vertices that a rounding error keeps apart (the edges of a subdivided
+	// BoxMesh) in hollow CPU soft bodies too; GPU and solid ones always do. Off:
+	// only equal positions are joined, as Godot's Jolt soft bodies do, and such a
+	// body splits along its seams.
+
 	static void register_settings();
 	static void read_settings();
 };

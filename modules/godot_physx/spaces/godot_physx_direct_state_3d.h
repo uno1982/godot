@@ -35,6 +35,10 @@
 #include "core/templates/local_vector.h"
 #include "servers/physics_3d/physics_server_3d.h"
 
+namespace physx {
+class PxRigidActor;
+}
+
 class GodotPhysXBody3D;
 class GodotPhysXSpace3D;
 
@@ -52,8 +56,9 @@ public:
 	virtual bool rest_info(const PS3DT::ShapeParameters &p_parameters, PS3DT::ShapeRestInfo *r_info) override;
 	// For a cloud of points (a soft body's vertices): the nearest surface of the bodies within p_radius of each, as
 	// rest_info() gives for a sphere there, with one scene query for them all. A zero normal: none. Safe to call from
-	// several threads at once.
-	void find_point_contacts(const LocalVector<Vector3> &p_points, real_t p_radius, uint32_t p_collision_mask, const HashSet<RID> &p_exclude, LocalVector<Plane> &r_planes) const;
+	// several threads at once. r_actors and r_frictions, when given: whose surface each
+	// one is, and its friction.
+	void find_point_contacts(const LocalVector<Vector3> &p_points, real_t p_radius, uint32_t p_collision_mask, const HashSet<RID> &p_exclude, LocalVector<Plane> &r_planes, LocalVector<physx::PxRigidActor *> *r_actors = nullptr, LocalVector<float> *r_frictions = nullptr) const;
 	virtual Vector3 get_closest_point_to_object_volume(RID p_object, const Vector3 p_point) const override;
 };
 

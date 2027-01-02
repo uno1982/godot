@@ -928,10 +928,22 @@ bool GodotPhysXDirectSpaceState3D::rest_info(const PS3DT::ShapeParameters &p_par
 	return true;
 }
 
-void GodotPhysXDirectSpaceState3D::find_point_contacts(const LocalVector<Vector3> &p_points, real_t p_radius, uint32_t p_collision_mask, const HashSet<RID> &p_exclude, LocalVector<Plane> &r_planes) const {
+void GodotPhysXDirectSpaceState3D::find_point_contacts(const LocalVector<Vector3> &p_points, real_t p_radius, uint32_t p_collision_mask, const HashSet<RID> &p_exclude, LocalVector<Plane> &r_planes, LocalVector<PxRigidActor *> *r_actors, LocalVector<float> *r_frictions) const {
 	r_planes.resize(p_points.size());
 	for (Plane &plane : r_planes) {
 		plane = Plane();
+	}
+	if (r_actors) {
+		r_actors->resize(p_points.size());
+		for (PxRigidActor *&actor : *r_actors) {
+			actor = nullptr;
+		}
+	}
+	if (r_frictions) {
+		r_frictions->resize(p_points.size());
+		for (float &friction : *r_frictions) {
+			friction = 1.0f;
+		}
 	}
 	PxScene *scene = space ? space->get_px_scene() : nullptr;
 	if (!scene || p_points.is_empty()) {
@@ -973,6 +985,14 @@ void GodotPhysXDirectSpaceState3D::find_point_contacts(const LocalVector<Vector3
 		PxGeometryQuery::computeGeomBounds(touch_bounds[i], touches[i].shape->getGeometry(), pose, (float)p_radius, 1.0f);
 	}
 
+	LocalVector<float> touch_frictions;
+	touch_frictions.resize(touch_count);
+	for (PxU32 i = 0; i < touch_count; i++) {
+		PxMaterial *material = nullptr;
+		touches[i].shape->getMaterials(&material, 1);
+		touch_frictions[i] = material ? material->getDynamicFriction() : 1.0f;
+	}
+
 	const PxSphereGeometry sphere((PxReal)p_radius);
 	LocalVector<QueryContact> contacts;
 	for (uint32_t i = 0; i < p_points.size(); i++) {
@@ -980,15 +1000,26 @@ void GodotPhysXDirectSpaceState3D::find_point_contacts(const LocalVector<Vector3
 		real_t deepest = -1.0;
 		Vector3 point;
 		Vector3 normal;
+		int nearest = -1;
 		for (PxU32 k = 0; k < touch_count; k++) {
 			if (!touch_bounds[k].contains(pose.p)) {
 				continue;
 			}
 			query_contacts(sphere, pose, touches[k], contacts);
+			const real_t before = deepest;
 			deeper_contact(contacts, deepest, point, normal);
+			if (deepest != before) {
+				nearest = (int)k;
+			}
 		}
 		if (normal.is_finite() && normal.length_squared() > 0.25) {
 			r_planes[i] = Plane(normal.normalized(), point);
+			if (r_frictions) {
+				(*r_frictions)[i] = touch_frictions[nearest];
+			}
+			if (r_actors) {
+				(*r_actors)[i] = touches[nearest].actor;
+			}
 		}
 	}
 }

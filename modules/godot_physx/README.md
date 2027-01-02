@@ -2064,6 +2064,11 @@ For deterministic lockstep multiplayer, use the Jolt backend.
   it takes twice the memory and triangle tests. One difference from Jolt:
   overlap queries (`intersect_shape`, `collide_shape`, `get_rest_info`) see a
   one-sided mesh from behind too.
+- **`SoftBody3D`** doesn't collide with itself on the CPU path, and CPU soft bodies
+  don't collide with each other (as on Jolt). A rigid body lying on a CPU soft body
+  doesn't fall asleep (Jolt's doesn't either). GPU soft bodies react little to
+  `linear_stiffness`, ignore `bounce`, and can pass through thin floors when they
+  fall fast.
 - **`PhysXCloth3D` self-collision** is disabled; that cloth can pass through
   itself (`PhysXSkinnedCloth3D` has opt-in `self_collision`). Cloth tearing is
   not implemented. `PhysXCloth3D` pins follow a single shared

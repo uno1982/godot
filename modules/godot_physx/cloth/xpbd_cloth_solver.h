@@ -136,8 +136,8 @@ public:
 	float vertex_radius() const { return thickness; }
 	// Total rest surface area, for turning a target total mass into an areal density.
 	float rest_surface_area() const;
-	// Set every constraint's compliance (a mesh built without bending has only its edges).
-	void set_constraint_compliance(float p_compliance);
+	// Give the constraints already built the compliances in settings.
+	void update_compliances();
 	// Scale the vertex masses (by area, from build_mesh) to add up to this.
 	void set_total_mass(float p_mass);
 	// Scale every constraint's rest length (SoftBody3D shrinking_factor).
@@ -165,6 +165,13 @@ private:
 	LocalVector<Vector3> contact_point;
 	LocalVector<Vector3> contact_normal;
 	LocalVector<DistanceConstraint> constraints;
+	enum ConstraintKind : uint8_t {
+		KIND_STRETCH,
+		KIND_SHEAR,
+		KIND_BEND,
+	};
+	LocalVector<ConstraintKind> constraint_kinds; // apart from constraints, which the solver loop reads
+	float _compliance_of(ConstraintKind p_kind) const;
 	LocalVector<int> indices;
 
 	int cols = 0;
@@ -173,7 +180,7 @@ private:
 	float rest_volume = 0.0f; // signed enclosed volume of the rest mesh
 	float applied_rest_scale = 1.0f; // last shrinking_factor applied to constraint rest lengths
 
-	void _add_constraint(int p_a, int p_b, float p_compliance);
+	void _add_constraint(int p_a, int p_b, ConstraintKind p_kind);
 	void _finalize();
 	void _apply_aero(float p_dt, const Vector3 &p_wind);
 	void _solve_volume(float p_sdt);

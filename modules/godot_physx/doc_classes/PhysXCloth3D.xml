@@ -87,7 +87,7 @@
 			When enabled, each vertex is pushed out of any physics body it overlaps each step.
 		</member>
 		<member name="collision_friction" type="float" setter="set_friction" getter="get_friction" default="0.4">
-			Fraction of a vertex's sideways velocity removed while it is touching a surface, from 0 (frictionless) to 1. Higher values stop the cloth sliding and spinning once it settles.
+			Fraction of a vertex's sideways velocity removed while it is touching a surface, from 0 (frictionless) to 1. Higher values stop the cloth sliding and spinning once it settles. On the GPU solver it is a friction coefficient instead: 1.25 times this value, so the cloth holds on a slope until gravity overcomes it.
 		</member>
 		<member name="collision_mask" type="int" setter="set_collision_mask" getter="get_collision_mask" default="1">
 			Physics layers the cloth collides with.
@@ -123,7 +123,7 @@
 			Extra vertices to fix in place, by index, on top of [member pin_mode].
 		</member>
 		<member name="shear_stiffness" type="float" setter="set_shear_stiffness" getter="get_shear_stiffness" default="0.4">
-			Resistance to in-plane skewing, from 0 to 1.
+			Resistance to in-plane skewing, from 0 to 1. Only on the CPU solver: the GPU one gets it from [member stiffness].
 		</member>
 		<member name="simulating" type="bool" setter="set_simulating" getter="is_simulating" default="true">
 			When [code]false[/code] the cloth freezes in place.

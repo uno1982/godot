@@ -371,8 +371,10 @@ public:
 	// available -- the caller then uses its CPU fallback.
 	RID cloth_create();
 	void cloth_set_space(RID p_cloth, RID p_space);
-	void cloth_set_params(RID p_cloth, real_t p_thickness, real_t p_density, real_t p_stretch, real_t p_bend, real_t p_damping, uint32_t p_collision_mask);
+	void cloth_set_params(RID p_cloth, real_t p_thickness, real_t p_density, real_t p_stretch, real_t p_bend, real_t p_damping, real_t p_friction, uint32_t p_collision_mask);
 	void cloth_build(RID p_cloth, const Vector<Vector3> &p_positions, const Vector<int32_t> &p_indices, const Transform3D &p_xform);
+	void cloth_reset(RID p_cloth, const Vector<Vector3> &p_positions); // back to these, at rest
+	void cloth_set_simulating(RID p_cloth, bool p_simulating);
 	void cloth_set_pinned(RID p_cloth, const Vector<int32_t> &p_pinned);
 	void cloth_set_pin_targets(RID p_cloth, const Vector<Vector3> &p_world_targets);
 	void cloth_set_max_speed(RID p_cloth, real_t p_max_speed); // m/s, 0 = no limit

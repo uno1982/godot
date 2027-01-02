@@ -131,6 +131,7 @@ private:
 	void _step(double p_delta);
 	void _find_contacts(float p_dt); // contact planes for this step, held in every substep
 	void _apply_friction();
+	void _send_gpu_params(const RID &p_cloth) const;
 	void _update_mesh(); // CPU: from the solver
 	void _update_gpu_mesh(); // GPU: from the server readback
 	void _push_surface(); // the render arrays to the drawn mesh

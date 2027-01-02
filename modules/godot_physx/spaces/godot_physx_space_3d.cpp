@@ -544,6 +544,9 @@ void GodotPhysXSpace3D::step(real_t p_step) {
 	const uint64_t t_simulate = os->get_ticks_usec();
 	flush_material_releases(); // (see defer_material_release: removals reach this scene's sync below)
 	debug_contact_count = 0;
+	for (GodotPhysXCloth3D *cloth : cloths) {
+		cloth->flush_changes();
+	}
 	px_scene->simulate((PxReal)p_step);
 	GodotProfileZoneGrouped(_px_step, "PhysX: fetchResults");
 	const uint64_t t_fetch = os->get_ticks_usec();

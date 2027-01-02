@@ -46,6 +46,7 @@ void XPBDClothSolver::clear() {
 	contact_point.clear();
 	contact_normal.clear();
 	constraints.clear();
+	constraint_kinds.clear();
 	indices.clear();
 	cols = 0;
 	rows = 0;
@@ -104,9 +105,20 @@ void XPBDClothSolver::set_total_mass(float p_mass) {
 	}
 }
 
-void XPBDClothSolver::set_constraint_compliance(float p_compliance) {
+float XPBDClothSolver::_compliance_of(ConstraintKind p_kind) const {
+	switch (p_kind) {
+		case KIND_SHEAR:
+			return settings.shear_compliance;
+		case KIND_BEND:
+			return settings.bend_compliance;
+		default:
+			return settings.stretch_compliance;
+	}
+}
+
+void XPBDClothSolver::update_compliances() {
 	for (uint32_t i = 0; i < constraints.size(); i++) {
-		constraints[i].compliance = p_compliance;
+		constraints[i].compliance = _compliance_of(constraint_kinds[i]);
 	}
 }
 
@@ -121,13 +133,14 @@ void XPBDClothSolver::set_rest_length_scale(float p_scale) {
 	applied_rest_scale = p_scale;
 }
 
-void XPBDClothSolver::_add_constraint(int p_a, int p_b, float p_compliance) {
+void XPBDClothSolver::_add_constraint(int p_a, int p_b, ConstraintKind p_kind) {
 	DistanceConstraint c;
 	c.a = p_a;
 	c.b = p_b;
 	c.rest = (rest_positions[p_a] - rest_positions[p_b]).length();
-	c.compliance = p_compliance;
+	c.compliance = _compliance_of(p_kind);
 	constraints.push_back(c);
+	constraint_kinds.push_back(p_kind);
 }
 
 void XPBDClothSolver::build_grid(int p_cols, int p_rows, const Vector2 &p_size) {
@@ -162,27 +175,24 @@ void XPBDClothSolver::build_grid(int p_cols, int p_rows, const Vector2 &p_size) 
 		}
 	}
 
-	const float stretch = settings.stretch_compliance;
-	const float shear = settings.shear_compliance;
-	const float bend = settings.bend_compliance;
 	for (int y = 0; y < rows; y++) {
 		for (int x = 0; x < cols; x++) {
 			const int i = y * cols + x;
 			if (x + 1 < cols) {
-				_add_constraint(i, i + 1, stretch); // structural, horizontal
+				_add_constraint(i, i + 1, KIND_STRETCH); // structural, horizontal
 			}
 			if (y + 1 < rows) {
-				_add_constraint(i, i + cols, stretch); // structural, vertical
+				_add_constraint(i, i + cols, KIND_STRETCH); // structural, vertical
 			}
 			if (x + 1 < cols && y + 1 < rows) {
-				_add_constraint(i, i + cols + 1, shear); // diagonal
-				_add_constraint(i + 1, i + cols, shear); // anti-diagonal
+				_add_constraint(i, i + cols + 1, KIND_SHEAR); // diagonal
+				_add_constraint(i + 1, i + cols, KIND_SHEAR); // anti-diagonal
 			}
 			if (x + 2 < cols) {
-				_add_constraint(i, i + 2, bend); // bending, horizontal
+				_add_constraint(i, i + 2, KIND_BEND); // bending, horizontal
 			}
 			if (y + 2 < rows) {
-				_add_constraint(i, i + 2 * cols, bend); // bending, vertical
+				_add_constraint(i, i + 2 * cols, KIND_BEND); // bending, vertical
 			}
 		}
 	}
@@ -215,8 +225,6 @@ void XPBDClothSolver::build_mesh(const PackedVector3Array &p_positions, const Pa
 		const uint32_t hi = MAX(a, b);
 		return ((uint64_t)hi << 32) | lo;
 	};
-	const float stretch = settings.stretch_compliance;
-	const float bend = settings.bend_compliance;
 	HashMap<uint64_t, bool> have_structural;
 	for (int t = 0; t + 2 < (int)indices.size(); t += 3) {
 		const int v[3] = { indices[t], indices[t + 1], indices[t + 2] };
@@ -228,7 +236,7 @@ void XPBDClothSolver::build_mesh(const PackedVector3Array &p_positions, const Pa
 			min_edge = MIN(min_edge, (float)(rest_positions[a] - rest_positions[b]).length());
 			if (!have_structural.has(k)) {
 				have_structural[k] = true;
-				_add_constraint(a, b, stretch);
+				_add_constraint(a, b, KIND_STRETCH);
 			}
 			HashMap<uint64_t, int>::Iterator it = edge_other.find(k);
 			if (it == edge_other.end()) {
@@ -236,7 +244,7 @@ void XPBDClothSolver::build_mesh(const PackedVector3Array &p_positions, const Pa
 				edge_face[k] = t;
 			} else if (it->value != opp) {
 				if (settings.bending) {
-					_add_constraint(it->value, opp, bend);
+					_add_constraint(it->value, opp, KIND_BEND);
 				}
 				if (settings.quad_shear) {
 					// Jolt's test: the faces within 8 degrees of one plane, the diagonals within 8 degrees of square.
@@ -254,7 +262,7 @@ void XPBDClothSolver::build_mesh(const PackedVector3Array &p_positions, const Pa
 						const Vector3 d1 = rest_positions[opp] - corner;
 						const float d_dot = d0.dot(d1);
 						if (d_dot * d_dot < sin_tol * sin_tol * d0.length_squared() * d1.length_squared()) {
-							_add_constraint(it->value, opp, stretch);
+							_add_constraint(it->value, opp, KIND_STRETCH);
 						}
 					}
 				}

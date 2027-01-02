@@ -77,17 +77,25 @@ class GodotPhysXCloth3D {
 	float damping = 0.03f;
 	float max_speed = 50.0f; // m/s per vertex, 0 = no limit
 	int iterations = 4; // solver position iterations per step (PhysX default)
+	float friction = 0.5f; // dynamic friction
 	uint32_t collision_mask = 1;
+	bool simulating = true;
 
 	mutable Mutex mesh_mutex;
 	LocalVector<Vector3> read_positions; // world space, published to the node
 	uint32_t mesh_version = 0;
 
-	bool params_dirty = true;
 	bool simulated_once = false; // device buffers only exist after the first simulate()
 
 	void _destroy_surface();
+	bool in_scene = false;
+	bool needs_readd = false;
+	bool read_asleep = false; // asleep, and its resting shape already read back
 	void _apply_material();
+	void _add_to_scene();
+	void _remove_from_scene();
+	void _upload();
+	void _publish(); // the host mirror, to the node
 	bool _cook_and_create(const Vector<Vector3> &p_positions, const Vector<int32_t> &p_indices);
 
 public:
@@ -101,9 +109,13 @@ public:
 
 	void set_max_speed(float p_max_speed);
 	void set_iterations(int p_iterations);
-	void set_params(float p_thickness, float p_density, float p_stretch, float p_bend, float p_damping, uint32_t p_collision_mask);
+	void set_params(float p_thickness, float p_density, float p_stretch, float p_bend, float p_damping, float p_friction, uint32_t p_collision_mask);
 	// Build (or rebuild) the surface from a world-space triangle mesh.
 	void build(const Vector<Vector3> &p_positions, const Vector<int32_t> &p_indices, const Transform3D &p_xform);
+	// Called by the space before simulate(): puts changes PhysX only takes when a surface enters the scene into effect.
+	void flush_changes();
+	void reset(const Vector<Vector3> &p_positions); // back to these, at rest
+	void set_simulating(bool p_simulating);
 	void set_pinned(const Vector<int32_t> &p_pinned_indices);
 	void set_pin_targets(const Vector<Vector3> &p_world_targets); // NAN.x releases
 	void apply_wind(const Vector3 &p_wind, float p_drag, float p_lift, float p_dt);

@@ -107,7 +107,7 @@ void GodotPhysXSoftBody3D::_apply_solver_settings() {
 	}
 	solver.settings = s;
 	if (mesh_ready) {
-		solver.set_constraint_compliance(s.stretch_compliance); // built before the vertex count was known
+		solver.update_compliances(); // built before the vertex count was known
 		solver.set_total_mass(MAX((float)total_mass, 0.001f)); // and maybe before the mass was
 	}
 }

@@ -60,6 +60,22 @@ void PhysXCloth3D::_apply_solver_settings() {
 	s.density = MAX(density, 1.0e-3f);
 	s.max_speed = MAX(max_speed, 0.0f);
 	solver.settings = s;
+	solver.update_compliances();
+	if (gpu_cloth.is_valid()) {
+		_send_gpu_params(gpu_cloth);
+	}
+}
+
+void PhysXCloth3D::_send_gpu_params(const RID &p_cloth) const {
+	GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
+	if (!server) {
+		return;
+	}
+	const float thickness = MAX(solver.vertex_radius() * 0.5f, 0.004f);
+	// PhysX takes a friction coefficient: the default 0.4 is its usual 0.5.
+	server->cloth_set_params(p_cloth, thickness, density, stiffness, bend_stiffness, damping, friction * 1.25f, collision_enabled ? collision_mask : 0);
+	server->cloth_set_max_speed(p_cloth, max_speed);
+	server->cloth_set_iterations(p_cloth, substeps);
 }
 
 void PhysXCloth3D::_rebuild() {
@@ -138,15 +154,13 @@ bool PhysXCloth3D::_try_build_gpu() {
 		pins.push_back(pinned_index_cache[i]);
 	}
 	const RID space = get_world_3d()->get_space();
-	const float th = MAX(solver.vertex_radius() * 0.5f, 0.004f);
 	const Transform3D xform = get_global_transform();
 	bool ready = false;
 	// Built where the scene may be touched, and waited for: whether PhysX took the mesh decides the CPU fallback.
 	server->run_on_physics_thread([&]() {
 		server->cloth_set_space(cloth, space);
-		server->cloth_set_params(cloth, th, density, stiffness, bend_stiffness, damping, collision_mask);
-		server->cloth_set_max_speed(cloth, max_speed);
-		server->cloth_set_iterations(cloth, substeps);
+		_send_gpu_params(cloth);
+		server->cloth_set_simulating(cloth, simulating);
 		server->cloth_build(cloth, positions, idx, xform);
 		ready = server->cloth_is_ready(cloth);
 		if (ready) {
@@ -750,6 +764,14 @@ void PhysXCloth3D::reset() {
 	if (anchor) {
 		last_anchor_xform = anchor->get_global_transform();
 	}
+	GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
+	if (server && gpu_cloth.is_valid()) {
+		Vector<Vector3> positions;
+		for (const Vector3 &position : solver.get_positions()) {
+			positions.push_back(position);
+		}
+		server->cloth_reset(gpu_cloth, positions);
+	}
 	_update_mesh();
 }
 
@@ -872,12 +894,6 @@ void PhysXCloth3D::set_grid_size(const Vector2 &p_v) {
 void PhysXCloth3D::set_substeps(int p_v) {
 	substeps = CLAMP(p_v, 1, 40);
 	_apply_solver_settings();
-	if (gpu_cloth.is_valid()) {
-		GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
-		if (server) {
-			server->cloth_set_iterations(gpu_cloth, substeps);
-		}
-	}
 }
 
 void PhysXCloth3D::set_stiffness(float p_v) {
@@ -938,9 +954,7 @@ void PhysXCloth3D::set_lift(float p_v) {
 void PhysXCloth3D::set_pin_mode(PinMode p_v) {
 	pin_mode = p_v;
 	if (built) {
-		_resolve_pins();
-		solver.reset(get_global_transform());
-		_update_mesh();
+		reset();
 	}
 	update_configuration_warnings();
 	update_gizmos();
@@ -949,9 +963,7 @@ void PhysXCloth3D::set_pin_mode(PinMode p_v) {
 void PhysXCloth3D::set_pinned_vertices(const PackedInt32Array &p_v) {
 	pinned_vertices = p_v;
 	if (built) {
-		_resolve_pins();
-		solver.reset(get_global_transform());
-		_update_mesh();
+		reset();
 	}
 	update_configuration_warnings();
 	update_gizmos();
@@ -967,29 +979,30 @@ void PhysXCloth3D::set_anchor_path(const NodePath &p_v) {
 
 void PhysXCloth3D::set_collision_enabled(bool p_v) {
 	collision_enabled = p_v;
+	_apply_solver_settings();
 }
 
 void PhysXCloth3D::set_collision_mask(uint32_t p_v) {
 	collision_mask = p_v;
+	_apply_solver_settings();
 }
 
 void PhysXCloth3D::set_friction(float p_v) {
 	friction = CLAMP(p_v, 0.0f, 1.0f);
+	_apply_solver_settings();
 }
 
 void PhysXCloth3D::set_max_speed(float p_v) {
 	max_speed = MAX(p_v, 0.0f);
 	_apply_solver_settings();
-	if (gpu_cloth.is_valid()) {
-		GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
-		if (server) {
-			server->cloth_set_max_speed(gpu_cloth, max_speed);
-		}
-	}
 }
 
 void PhysXCloth3D::set_simulating(bool p_v) {
 	simulating = p_v;
+	GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
+	if (server && gpu_cloth.is_valid()) {
+		server->cloth_set_simulating(gpu_cloth, simulating);
+	}
 }
 
 void PhysXCloth3D::_bind_methods() {

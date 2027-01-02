@@ -352,7 +352,7 @@ void GodotPhysXSoftVolume3D::_update_rest(float p_dt) {
 		}
 		rest_time = slow ? rest_time + window_time : 0.0f;
 		window_time = 0.0f;
-		if (!resting && rest_time >= time_before_sleep) {
+		if (!resting && rest_time >= time_before_sleep && !_awake_body_near()) {
 			_set_resting(true);
 			volume->setWakeCounter(p_dt);
 		}
@@ -390,7 +390,15 @@ void GodotPhysXSoftVolume3D::_readd() {
 	PX_EXT_PINNED_MEMORY_FREE(*cuda, rest_pos);
 }
 
+// See GodotPhysXSpace3D::has_awake_body_near().
+bool GodotPhysXSoftVolume3D::_awake_body_near() const {
+	return space->has_awake_body_near(bounds, collision_layer, collision_mask);
+}
+
 void GodotPhysXSoftVolume3D::flush_changes() {
+	if (volume && (resting || volume->isSleeping()) && _awake_body_near()) {
+		wake_up();
+	}
 	if (!volume || (!filter_dirty && !masses_dirty && !impulse_pending)) {
 		return;
 	}

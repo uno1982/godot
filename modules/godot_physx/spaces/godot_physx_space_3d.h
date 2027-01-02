@@ -291,6 +291,9 @@ public:
 	// the overlaps of that shape only.
 	void body_shape_gone(GodotPhysXBody3D *p_body, int p_shape);
 
+	// PhysX's GPU solver fails (CUDA error 700, which stops the whole scene) when a sleeping cloth or soft body is in contact
+	// with an awake rigid body while another one is awake. So they only sleep with no awake body around.
+	bool has_awake_body_near(const AABB &p_bounds, uint32_t p_collision_layer, uint32_t p_collision_mask) const;
 	void step(real_t p_step);
 	void call_queries();
 

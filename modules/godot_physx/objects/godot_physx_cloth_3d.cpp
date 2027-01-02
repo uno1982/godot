@@ -201,6 +201,17 @@ void GodotPhysXCloth3D::_upload() {
 }
 
 void GodotPhysXCloth3D::flush_changes() {
+	if (surface && in_scene && simulating && !read_positions.is_empty()) {
+		// See GodotPhysXSpace3D::has_awake_body_near().
+		AABB bounds(read_positions[0], Vector3());
+		for (const Vector3 &position : read_positions) {
+			bounds.expand_to(position);
+		}
+		if (space->has_awake_body_near(bounds, collision_mask, collision_mask)) {
+			read_asleep = false;
+			surface->setWakeCounter(CLOTH_WAKE_SECONDS);
+		}
+	}
 	if (!surface || (in_scene == simulating && !needs_readd)) {
 		return;
 	}

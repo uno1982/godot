@@ -499,6 +499,28 @@ real_t GodotPhysXSpace3D::get_param(PS3DE::SpaceParameter p_param) const {
 	}
 }
 
+bool GodotPhysXSpace3D::has_awake_body_near(const AABB &p_bounds, uint32_t p_collision_layer, uint32_t p_collision_mask) const {
+	const AABB reach = p_bounds.grow(0.2f);
+	const PxBoxGeometry box(to_px(reach.size * 0.5f));
+	PxOverlapHit hits[256];
+	PxOverlapBuffer buffer(hits, 256);
+	const PxQueryFilterData filter(PxQueryFlag::eDYNAMIC | PxQueryFlag::eNO_BLOCK);
+	px_scene->overlap(box, PxTransform(to_px(reach.get_center())), buffer, filter);
+	for (PxU32 i = 0; i < buffer.getNbTouches(); i++) {
+		const PxOverlapHit &hit = buffer.getTouch(i);
+		const PxFilterData fd = hit.shape->getSimulationFilterData();
+		if (!(hit.shape->getFlags() & PxShapeFlag::eSIMULATION_SHAPE) || (!(fd.word0 & p_collision_mask) && !(fd.word1 & p_collision_layer))) {
+			continue;
+		}
+		const PxRigidDynamic *body = hit.actor->is<PxRigidDynamic>();
+		const PxArticulationLink *link = hit.actor->is<PxArticulationLink>();
+		if ((body && !body->isSleeping()) || (link && !link->getArticulation().isSleeping())) {
+			return true;
+		}
+	}
+	return buffer.getNbTouches() == 256; // more than fit: some may be awake
+}
+
 void GodotPhysXSpace3D::step(real_t p_step) {
 	ERR_FAIL_NULL(px_scene);
 	if (p_step <= 0.0) {

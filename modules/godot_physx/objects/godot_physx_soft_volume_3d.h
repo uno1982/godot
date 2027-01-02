@@ -115,6 +115,7 @@ private:
 	void _readd();
 	void _set_resting(bool p_resting);
 	void _update_rest(float p_dt);
+	bool _awake_body_near() const;
 	void _flush_impulses();
 	void _recompute_normals_and_bounds();
 	static double _estimate_mesh_volume(const Vector<Vector3> &p_verts, const Vector<int32_t> &p_indices, const Transform3D &p_xform);

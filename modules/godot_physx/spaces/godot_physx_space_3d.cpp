@@ -547,6 +547,9 @@ void GodotPhysXSpace3D::step(real_t p_step) {
 	for (GodotPhysXCloth3D *cloth : cloths) {
 		cloth->flush_changes();
 	}
+	for (GodotPhysXSoftBody3D *sb : soft_bodies) {
+		sb->flush_gpu_changes();
+	}
 	px_scene->simulate((PxReal)p_step);
 	GodotProfileZoneGrouped(_px_step, "PhysX: fetchResults");
 	const uint64_t t_fetch = os->get_ticks_usec();
@@ -629,7 +632,7 @@ void GodotPhysXSpace3D::step(real_t p_step) {
 		soft_static_timestamp = static_timestamp;
 		stepping_soft_bodies.clear();
 		for (GodotPhysXSoftBody3D *sb : soft_bodies) {
-			sb->read_back();
+			sb->read_back((float)p_step);
 			if (sb->prepare_step(p_step, gravity, movers, world_changed)) {
 				stepping_soft_bodies.push_back(sb);
 			}

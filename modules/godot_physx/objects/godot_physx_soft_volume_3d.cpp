@@ -51,6 +51,13 @@
 
 using namespace physx;
 
+// Seconds a volume stays awake after it's disturbed (PhysX's own default wake counter).
+static constexpr float WAKE_SECONDS = 0.4f;
+// Vertex speeds are averaged over this long to tell whether the volume rests, s.
+static constexpr float REST_WINDOW = 0.1f;
+// The fastest a point impulse pushes its own vertex past the rest of the body, m/s.
+static constexpr float MAX_DENT_SPEED = 10.0f;
+
 GodotPhysXSoftVolume3D::~GodotPhysXSoftVolume3D() {
 	_destroy();
 }
@@ -84,7 +91,20 @@ void GodotPhysXSoftVolume3D::_destroy() {
 	simulated_once = false;
 	welded_to_coll.clear();
 	base_inv_mass.clear();
+	pinned.clear();
+	pin_target.clear();
+	pending_dent.clear();
+	masses_dirty = false;
+	filter_dirty = false;
+	impulse_pending = false;
+	pending_central = Vector3();
+	pending_points = Vector3();
+	pending_moment = Vector3();
+	read_asleep = false;
 	read_positions.clear();
+	previous_positions.clear();
+	window_positions.clear();
+	window_time = 0.0f;
 	read_normals.clear();
 	surface_indices.clear();
 }
@@ -161,7 +181,9 @@ bool GodotPhysXSoftVolume3D::build(GodotPhysXSpace3D *p_space, const Vector<Vect
 	volume->attachShape(*shape);
 	// Same layer/mask convention as the module's rigid bodies (word0 = layer,
 	// word1 = mask) so godot_physx_filter_shader lets it collide with them.
-	const PxFilterData fd(p_params.collision_layer, p_params.collision_mask, 0, 0);
+	collision_layer = p_params.collision_layer;
+	collision_mask = p_params.collision_mask;
+	const PxFilterData fd(collision_layer, collision_mask, 0, 0);
 	shape->setSimulationFilterData(fd);
 	shape->setQueryFilterData(fd);
 	// A contact margin so volume-vs-volume and volume-vs-rigid contacts are
@@ -175,6 +197,10 @@ bool GodotPhysXSoftVolume3D::build(GodotPhysXSpace3D *p_space, const Vector<Vect
 	volume->setSolverIterationCounts(MAX(p_params.solver_iterations, 15));
 	volume->setMaxLinearVelocity(p_params.max_speed);
 	volume->setMaxDepenetrationVelocity(3.0f);
+	sleep_speed = p_params.sleep_speed;
+	time_before_sleep = p_params.time_before_sleep;
+	_set_resting(false);
+
 
 	// Host mirror: place, mass, push to device, then free (we keep only a
 	// readback buffer of our own).
@@ -198,6 +224,14 @@ bool GodotPhysXSoftVolume3D::build(GodotPhysXSpace3D *p_space, const Vector<Vect
 	base_inv_mass.resize(sim_nv);
 	for (uint32_t i = 0; i < sim_nv; i++) {
 		base_inv_mass[i] = sim_pos[i].w;
+	}
+	pinned.resize(sim_nv);
+	pin_target.resize(sim_nv);
+	pending_dent.resize(sim_nv);
+	for (uint32_t i = 0; i < sim_nv; i++) {
+		pinned[i] = 0;
+		pin_target[i] = Vector3(NAN, 0, 0);
+		pending_dent[i] = Vector3();
 	}
 
 	// Build render(welded) -> collision-vertex map from rest positions.
@@ -265,19 +299,206 @@ void GodotPhysXSoftVolume3D::apply_params(const Params &p_params) {
 	}
 	volume->setSolverIterationCounts(MAX(p_params.solver_iterations, 1));
 	volume->setMaxLinearVelocity(p_params.max_speed);
+	sleep_speed = p_params.sleep_speed;
+	time_before_sleep = p_params.time_before_sleep;
+	const float new_mass = MAX(p_params.total_mass, 0.001f);
+	if (new_mass != total_mass) {
+		for (float &w : base_inv_mass) {
+			w *= total_mass / new_mass;
+		}
+		total_mass = new_mass;
+		masses_dirty = true;
+	}
+	if (collision_layer != p_params.collision_layer || collision_mask != p_params.collision_mask) {
+		collision_layer = p_params.collision_layer;
+		collision_mask = p_params.collision_mask;
+		filter_dirty = true;
+	}
+	wake_up();
 }
 
-void GodotPhysXSoftVolume3D::read_back() {
+void GodotPhysXSoftVolume3D::wake_up() {
+	if (volume) {
+		read_asleep = false;
+		_set_resting(false);
+		volume->setWakeCounter(WAKE_SECONDS);
+	}
+}
+
+// PhysX's own sleep test rarely passes on a floor: its contacts let a resting vertex fall for one step and push it back in
+// the next, by up to 15 mm. So PhysX only gets a threshold that lets the volume sleep once _update_rest() says so.
+void GodotPhysXSoftVolume3D::_set_resting(bool p_resting) {
+	resting = p_resting;
+	rest_time = 0.0f;
+	const float threshold = p_resting ? 3.0f : 0.0f;
+	volume->setSleepThreshold(threshold);
+	volume->setSettlingThreshold(threshold * 2.0f);
+}
+
+// Compares positions averaged over two steps and a window apart, where the contacts' back and forth cancels out.
+void GodotPhysXSoftVolume3D::_update_rest(float p_dt) {
+	if (sleep_speed <= 0.0f || p_dt <= 0.0f) {
+		return;
+	}
+	const uint32_t n = read_positions.size();
+	window_time += p_dt;
+	if (previous_positions.size() == n && (window_positions.size() != n || window_time >= REST_WINDOW)) {
+		const float limit = sleep_speed * window_time;
+		bool slow = window_positions.size() == n;
+		window_positions.resize(n);
+		for (uint32_t i = 0; i < n; i++) {
+			const Vector3 average = (read_positions[i] + previous_positions[i]) * 0.5f;
+			slow = slow && average.distance_squared_to(window_positions[i]) < limit * limit;
+			window_positions[i] = average;
+		}
+		rest_time = slow ? rest_time + window_time : 0.0f;
+		window_time = 0.0f;
+		if (!resting && rest_time >= time_before_sleep) {
+			_set_resting(true);
+			volume->setWakeCounter(p_dt);
+		}
+	}
+	previous_positions = read_positions;
+}
+
+bool GodotPhysXSoftVolume3D::is_sleeping() const {
+	return volume && volume->isSleeping();
+}
+
+// A change of collision layer or mask only counts when the volume enters the scene: take it out and put it back as it is.
+void GodotPhysXSoftVolume3D::_readd() {
+	const uint32_t sim_nv = base_inv_mass.size();
+	PxVec4 *sim_pos = PX_EXT_PINNED_MEMORY_ALLOC(PxVec4, *cuda, sim_nv);
+	PxVec4 *sim_vel = PX_EXT_PINNED_MEMORY_ALLOC(PxVec4, *cuda, sim_nv);
+	PxVec4 *coll_pos = PX_EXT_PINNED_MEMORY_ALLOC(PxVec4, *cuda, coll_vertex_count);
+	PxVec4 *rest_pos = PX_EXT_PINNED_MEMORY_ALLOC(PxVec4, *cuda, coll_vertex_count);
+	Ext::PxCudaHelpersExt::copyDToH(*cuda, sim_pos, volume->getSimPositionInvMassBufferD(), sim_nv);
+	Ext::PxCudaHelpersExt::copyDToH(*cuda, sim_vel, volume->getSimVelocityBufferD(), sim_nv);
+	Ext::PxCudaHelpersExt::copyDToH(*cuda, coll_pos, volume->getPositionInvMassBufferD(), coll_vertex_count);
+	Ext::PxCudaHelpersExt::copyDToH(*cuda, rest_pos, volume->getRestPositionBufferD(), coll_vertex_count);
+
+	PxScene *scene = space->get_px_scene();
+	scene->removeActor(*volume);
+	const PxFilterData fd(collision_layer, collision_mask, 0, 0);
+	shape->setSimulationFilterData(fd);
+	shape->setQueryFilterData(fd);
+	scene->addActor(*volume);
+	PxDeformableVolumeExt::copyToDevice(*volume, PxDeformableVolumeDataFlag::eALL, sim_pos, sim_vel, coll_pos, rest_pos);
+
+	PX_EXT_PINNED_MEMORY_FREE(*cuda, sim_pos);
+	PX_EXT_PINNED_MEMORY_FREE(*cuda, sim_vel);
+	PX_EXT_PINNED_MEMORY_FREE(*cuda, coll_pos);
+	PX_EXT_PINNED_MEMORY_FREE(*cuda, rest_pos);
+}
+
+void GodotPhysXSoftVolume3D::flush_changes() {
+	if (!volume || (!filter_dirty && !masses_dirty && !impulse_pending)) {
+		return;
+	}
+	if (filter_dirty) {
+		_readd();
+	}
+	if (masses_dirty) {
+		const uint32_t sim_nv = base_inv_mass.size();
+		PxVec4 *sp = PX_EXT_PINNED_MEMORY_ALLOC(PxVec4, *cuda, sim_nv);
+		Ext::PxCudaHelpersExt::copyDToH(*cuda, sp, volume->getSimPositionInvMassBufferD(), sim_nv);
+		for (uint32_t i = 0; i < sim_nv; i++) {
+			sp[i].w = pinned[i] ? 0.0f : base_inv_mass[i];
+			if (pinned[i] && !Math::is_nan(pin_target[i].x)) {
+				sp[i] = PxVec4(to_px(pin_target[i]), 0.0f);
+			}
+		}
+		Ext::PxCudaHelpersExt::copyHToD(*cuda, volume->getSimPositionInvMassBufferD(), sp, sim_nv);
+		volume->markDirty(PxDeformableVolumeDataFlag::eSIM_POSITION_INVMASS);
+		PX_EXT_PINNED_MEMORY_FREE(*cuda, sp);
+	}
+	if (impulse_pending) {
+		_flush_impulses();
+	}
+	filter_dirty = false;
+	masses_dirty = false;
+	impulse_pending = false;
+	wake_up();
+}
+
+// The solver loses the momentum of a vertex that moves much faster than its neighbors, so an impulse is given to the
+// whole body as the push and spin it amounts to, and its own vertex only gets a dent on top.
+void GodotPhysXSoftVolume3D::_flush_impulses() {
+	const uint32_t sim_nv = base_inv_mass.size();
+	Vector3 center;
+	for (uint32_t i = 0; i < sim_nv; i++) {
+		center += read_positions[i] * (_vertex_mass(i) / total_mass);
+	}
+	// The dents carry at most a tenth of the impulse, and the body's push and spin make up the rest.
+	float dent_sum = 0.0f;
+	for (uint32_t i = 0; i < sim_nv; i++) {
+		pending_dent[i] = pending_dent[i].limit_length(MAX_DENT_SPEED);
+		dent_sum += pending_dent[i].length() * _vertex_mass(i);
+	}
+	const float dent_scale = dent_sum > 0.0f ? MIN(1.0f, 0.1f * pending_points.length() / dent_sum) : 0.0f;
+	Vector3 impulse = pending_central + pending_points;
+	Vector3 torque = pending_moment - (center - read_positions[0]).cross(pending_points);
+	for (uint32_t i = 0; i < sim_nv; i++) {
+		pending_dent[i] *= dent_scale;
+		const Vector3 carried = pending_dent[i] * _vertex_mass(i);
+		impulse -= carried;
+		torque -= (read_positions[i] - center).cross(carried);
+	}
+	Basis inertia = Basis::from_scale(Vector3());
+	for (uint32_t i = 0; i < sim_nv; i++) {
+		const Vector3 r = read_positions[i] - center;
+		const float m = _vertex_mass(i);
+		const float rr = r.length_squared();
+		for (int row = 0; row < 3; row++) {
+			for (int col = 0; col < 3; col++) {
+				inertia.rows[row][col] += m * ((row == col ? rr : 0.0f) - r[row] * r[col]);
+			}
+		}
+	}
+	const Vector3 spin = Math::abs(inertia.determinant()) > 1.0e-18 ? inertia.inverse().xform(torque) : Vector3();
+	const Vector3 push = impulse / total_mass;
+
+	PxVec4 *sv = PX_EXT_PINNED_MEMORY_ALLOC(PxVec4, *cuda, sim_nv);
+	Ext::PxCudaHelpersExt::copyDToH(*cuda, sv, volume->getSimVelocityBufferD(), sim_nv);
+	for (uint32_t i = 0; i < sim_nv; i++) {
+		if (!pinned[i]) {
+			const Vector3 dv = push + spin.cross(read_positions[i] - center) + pending_dent[i];
+			sv[i].x += dv.x;
+			sv[i].y += dv.y;
+			sv[i].z += dv.z;
+		}
+		pending_dent[i] = Vector3();
+	}
+	Ext::PxCudaHelpersExt::copyHToD(*cuda, volume->getSimVelocityBufferD(), sv, sim_nv);
+	volume->markDirty(PxDeformableVolumeDataFlag::eSIM_VELOCITY);
+	PX_EXT_PINNED_MEMORY_FREE(*cuda, sv);
+	pending_central = Vector3();
+	pending_points = Vector3();
+	pending_moment = Vector3();
+}
+
+void GodotPhysXSoftVolume3D::read_back(float p_dt) {
 	if (!volume || coll_vertex_count == 0) {
 		return;
 	}
 	simulated_once = true;
+	const bool asleep = volume->isSleeping();
+	if (asleep && read_asleep) {
+		return; // it hasn't moved
+	}
+	if (read_asleep && resting) {
+		_set_resting(false); // something touched it
+	}
+	read_asleep = asleep;
 	PxVec4 *hp = static_cast<PxVec4 *>(readback);
 	Ext::PxCudaHelpersExt::copyDToH(*cuda, hp, volume->getPositionInvMassBufferD(), coll_vertex_count);
 	for (uint32_t i = 0; i < coll_vertex_count; i++) {
 		read_positions[i] = Vector3(hp[i].x, hp[i].y, hp[i].z);
 	}
 	_recompute_normals_and_bounds();
+	if (!asleep) {
+		_update_rest(p_dt);
+	}
 }
 
 void GodotPhysXSoftVolume3D::_recompute_normals_and_bounds() {
@@ -326,11 +547,13 @@ void GodotPhysXSoftVolume3D::set_pins(const Vector<int> &p_welded_indices, const
 		return;
 	}
 	const uint32_t sim_nv = base_inv_mass.size();
-	PxVec4 *sp = PX_EXT_PINNED_MEMORY_ALLOC(PxVec4, *cuda, sim_nv);
-	Ext::PxCudaHelpersExt::copyDToH(*cuda, sp, volume->getSimPositionInvMassBufferD(), sim_nv);
-
+	LocalVector<uint8_t> now_pinned;
+	LocalVector<Vector3> now_target;
+	now_pinned.resize(sim_nv);
+	now_target.resize(sim_nv);
 	for (uint32_t i = 0; i < sim_nv; i++) {
-		sp[i].w = base_inv_mass[i]; // restore first, then re-pin below
+		now_pinned[i] = 0;
+		now_target[i] = Vector3(NAN, 0, 0);
 	}
 	for (int k = 0; k < p_welded_indices.size(); k++) {
 		const int wi = p_welded_indices[k];
@@ -338,37 +561,29 @@ void GodotPhysXSoftVolume3D::set_pins(const Vector<int> &p_welded_indices, const
 			continue;
 		}
 		const uint32_t s = welded_to_coll[wi];
-		sp[s].w = 0.0f;
-		if (k < p_targets.size() && Math::is_finite(p_targets[k].x)) {
-			sp[s].x = p_targets[k].x;
-			sp[s].y = p_targets[k].y;
-			sp[s].z = p_targets[k].z;
+		now_pinned[s] = 1;
+		if (k < p_targets.size() && p_targets[k].is_finite()) {
+			now_target[s] = p_targets[k];
 		}
 	}
-
-	Ext::PxCudaHelpersExt::copyHToD(*cuda, volume->getSimPositionInvMassBufferD(), sp, sim_nv);
-	volume->markDirty(PxDeformableVolumeDataFlag::eSIM_POSITION_INVMASS);
-	PX_EXT_PINNED_MEMORY_FREE(*cuda, sp);
+	// SoftBody3D sends its attached points every frame, moved or not: only a real change is sent on.
+	for (uint32_t i = 0; i < sim_nv; i++) {
+		const bool same_target = Math::is_nan(now_target[i].x) ? Math::is_nan(pin_target[i].x) : now_target[i] == pin_target[i];
+		if (now_pinned[i] != pinned[i] || !same_target) {
+			masses_dirty = true;
+			break;
+		}
+	}
+	pinned = now_pinned;
+	pin_target = now_target;
 }
 
 void GodotPhysXSoftVolume3D::add_central_impulse(const Vector3 &p_impulse) {
 	if (!volume || base_inv_mass.is_empty()) {
 		return;
 	}
-	const uint32_t sim_nv = base_inv_mass.size();
-	const PxVec3 dv = to_px(p_impulse / total_mass);
-	PxVec4 *sv = PX_EXT_PINNED_MEMORY_ALLOC(PxVec4, *cuda, sim_nv);
-	Ext::PxCudaHelpersExt::copyDToH(*cuda, sv, volume->getSimVelocityBufferD(), sim_nv);
-	for (uint32_t i = 0; i < sim_nv; i++) {
-		if (base_inv_mass[i] > 0.0f) {
-			sv[i].x += dv.x;
-			sv[i].y += dv.y;
-			sv[i].z += dv.z;
-		}
-	}
-	Ext::PxCudaHelpersExt::copyHToD(*cuda, volume->getSimVelocityBufferD(), sv, sim_nv);
-	volume->markDirty(PxDeformableVolumeDataFlag::eSIM_VELOCITY);
-	PX_EXT_PINNED_MEMORY_FREE(*cuda, sv);
+	pending_central += p_impulse;
+	impulse_pending = true;
 }
 
 void GodotPhysXSoftVolume3D::add_point_impulse(uint32_t p_welded_index, const Vector3 &p_impulse) {
@@ -376,19 +591,13 @@ void GodotPhysXSoftVolume3D::add_point_impulse(uint32_t p_welded_index, const Ve
 		return;
 	}
 	const uint32_t s = welded_to_coll[p_welded_index];
-	if (base_inv_mass[s] <= 0.0f) {
-		return; // pinned
+	if (pinned[s]) {
+		return;
 	}
-	const uint32_t sim_nv = base_inv_mass.size();
-	const PxVec3 dv = to_px(p_impulse * base_inv_mass[s]);
-	PxVec4 *sv = PX_EXT_PINNED_MEMORY_ALLOC(PxVec4, *cuda, sim_nv);
-	Ext::PxCudaHelpersExt::copyDToH(*cuda, sv, volume->getSimVelocityBufferD(), sim_nv);
-	sv[s].x += dv.x;
-	sv[s].y += dv.y;
-	sv[s].z += dv.z;
-	Ext::PxCudaHelpersExt::copyHToD(*cuda, volume->getSimVelocityBufferD(), sv, sim_nv);
-	volume->markDirty(PxDeformableVolumeDataFlag::eSIM_VELOCITY);
-	PX_EXT_PINNED_MEMORY_FREE(*cuda, sv);
+	pending_points += p_impulse;
+	pending_moment += (read_positions[s] - read_positions[0]).cross(p_impulse);
+	pending_dent[s] += p_impulse * base_inv_mass[s];
+	impulse_pending = true;
 }
 
 double GodotPhysXSoftVolume3D::_estimate_mesh_volume(const Vector<Vector3> &p_verts, const Vector<int32_t> &p_indices, const Transform3D &p_xform) {
@@ -420,7 +629,17 @@ bool GodotPhysXSoftVolume3D::build(GodotPhysXSpace3D *p_space, const Vector<Vect
 void GodotPhysXSoftVolume3D::apply_params(const Params &p_params) {
 }
 
-void GodotPhysXSoftVolume3D::read_back() {
+void GodotPhysXSoftVolume3D::read_back(float p_dt) {
+}
+
+void GodotPhysXSoftVolume3D::flush_changes() {
+}
+
+void GodotPhysXSoftVolume3D::wake_up() {
+}
+
+bool GodotPhysXSoftVolume3D::is_sleeping() const {
+	return false;
 }
 
 Vector3 GodotPhysXSoftVolume3D::get_vertex_position(uint32_t p_welded_index) const {

@@ -1384,7 +1384,8 @@ Each soft body resolves independently to one of two paths:
   the render mesh with a conforming tet mesh, so the collision surface lines up
   with the render vertices and reads straight back each step. GPU volumes also
   collide with **each other** (firmly under the TGS solver; on PGS the contact
-  is soft and transient — a stack slowly compacts).
+  is soft and transient — a stack slowly compacts). Speeds are capped at 30 m/s,
+  and a fast body can pass through a thin floor: use the CPU path for those.
 - **CPU** — the same XPBD solver as CPU cloth (`cloth/`), over the welded render
   mesh. Edge constraints hold the shape; `pressure_coefficient > 0` adds a
   gas pressure that keeps a closed mesh from collapsing. Each vertex collides
@@ -1392,10 +1393,11 @@ Each soft body resolves independently to one of two paths:
   **not** collide with each other on this path (same as Jolt and Godot Physics).
 
 The CPU path follows Godot's Jolt soft bodies: `pressure_coefficient` is a gas
-pressure, points are 1 cm in radius with a friction of 1, and a body at rest
-falls asleep. It wakes for an impulse, a changed property, a body moving at it,
-or its support moving or going away. Bodies step in parallel on the worker
-threads.
+pressure, and points are 1 cm in radius with a friction of 1. Bodies step in
+parallel on the worker threads.
+
+On both paths a body at rest falls asleep. It wakes for an impulse, a changed
+property, a body moving at it, or its support moving or going away.
 
 `physics/physx_3d/soft_body/mode` picks the path: `Auto` (default — GPU when the
 mesh tetrahedralizes and CUDA is present, else CPU, decided per body), `CPU`, or

@@ -100,6 +100,7 @@ class GodotPhysXSoftBody3D {
 	real_t drag_coefficient = 0.0;
 
 	// Each vertex is a sphere this big against the world, as Jolt's soft_body_point_radius default.
+	static constexpr float GPU_SUPPORT_REACH = 0.05f; // a resting volume's vertices sit 2 cm off the surface
 	static constexpr float POINT_RADIUS = 0.01f;
 	// Coulomb friction against the world, as Godot's Jolt soft bodies (which set 1).
 	static constexpr float FRICTION = 1.0f;
@@ -131,7 +132,9 @@ class GodotPhysXSoftBody3D {
 	void _damp_rigid_drift();
 	void _update_normals_and_bounds();
 	void _fall_asleep();
-	bool _support_changed();
+	bool _support_changed(const LocalVector<Vector3> &p_positions) const;
+	void _check_gpu_wake(const Vector3 &p_gravity, bool p_world_changed);
+	bool gpu_support_known = false; // support holds the surfaces a sleeping volume rests against
 
 public:
 	// A rigid body that moved in this step, for waking the soft bodies near it.
@@ -164,11 +167,14 @@ public:
 
 	void set_transform(const Transform3D &p_transform);
 
-	void set_collision_layer(uint32_t p_layer) { collision_layer = p_layer; }
+	void set_collision_layer(uint32_t p_layer) {
+		collision_layer = p_layer;
+		_apply_solver_settings();
+	}
 	uint32_t get_collision_layer() const { return collision_layer; }
 	void set_collision_mask(uint32_t p_mask) {
 		collision_mask = p_mask;
-		wake_up();
+		_apply_solver_settings();
 	}
 	uint32_t get_collision_mask() const { return collision_mask; }
 	void add_collision_exception(const RID &p_body) {
@@ -211,12 +217,14 @@ public:
 
 	bool is_gpu() const { return using_gpu; }
 
-	// CPU path only: a GPU volume's sleep is PhysX's own.
-	bool is_sleeping() const { return sleeping; }
+	bool is_sleeping() const { return using_gpu && volume ? volume->is_sleeping() : sleeping; }
 	void set_sleeping(bool p_sleeping);
 	void wake_up() {
 		sleeping = false;
 		rest_time = 0.0f;
+		if (using_gpu && volume) {
+			volume->wake_up();
+		}
 	}
 	bool is_sleep_allowed() const { return can_sleep; }
 	void set_sleep_allowed(bool p_allowed);
@@ -224,12 +232,14 @@ public:
 	// Driven by the space each step: step() advances the CPU path (no-op on
 	// GPU); read_back() pulls the GPU volume's deformed state after
 	// fetchResults() (no-op on CPU).
+	// Before the scene simulates: sends a GPU volume the changes made since the last step.
+	void flush_gpu_changes();
 	// Before step(): wakes the body if it has to, and returns whether it needs the step. p_world_changed: actors came,
 	// went or (static ones) moved since the last one.
 	bool prepare_step(double p_delta, const Vector3 &p_gravity, const LocalVector<AwakeBody> &p_awake_bodies, bool p_world_changed);
 	// Several bodies step at once, on the worker threads: it only reads the scene.
 	void step(double p_delta, const Vector3 &p_gravity);
-	void read_back();
+	void read_back(float p_dt);
 	// Feed deformed positions/normals to the render mesh.
 	void update_rendering_server(PhysicsServer3DRenderingServerHandler *p_handler);
 };

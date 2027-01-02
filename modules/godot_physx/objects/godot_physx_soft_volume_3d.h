@@ -62,6 +62,8 @@ public:
 		float max_speed = 25.0f;
 		uint32_t collision_layer = 1;
 		uint32_t collision_mask = 1;
+		float sleep_speed = 0.1f; // m/s: asleep once every vertex stays slower
+		float time_before_sleep = 0.5f; // for this long, s
 	};
 
 private:
@@ -78,6 +80,27 @@ private:
 	bool simulated_once = false;
 	float total_mass = 1.0f;
 	LocalVector<float> base_inv_mass; // per sim vertex, from updateMass -- for unpin
+	uint32_t collision_layer = 1;
+	uint32_t collision_mask = 1;
+
+	// Changes wait here for flush_changes(), which sends them with one round trip a step.
+	LocalVector<uint8_t> pinned; // per sim vertex
+	LocalVector<Vector3> pin_target; // NaN.x: held where it is
+	bool masses_dirty = false; // pins or mass
+	bool filter_dirty = false;
+	bool impulse_pending = false;
+	Vector3 pending_central; // N s
+	Vector3 pending_points; // N s, the sum of the point impulses
+	Vector3 pending_moment; // the point impulses' moment about the first vertex
+	LocalVector<Vector3> pending_dent; // per sim vertex, m/s
+	float sleep_speed = 0.1f; // 0: never sleeps
+	float time_before_sleep = 0.5f;
+	float rest_time = 0.0f; // how long every vertex has been slower than that, s
+	bool resting = false; // PhysX was told to let it sleep
+	LocalVector<Vector3> previous_positions; // the last step's
+	LocalVector<Vector3> window_positions; // averaged over the two steps the current window began with
+	float window_time = 0.0f;
+	bool read_asleep = false; // asleep, and its resting shape already read back
 
 	// render (welded) vertex -> nearest collision-mesh vertex, from rest state.
 	LocalVector<uint32_t> welded_to_coll;
@@ -87,6 +110,12 @@ private:
 	AABB bounds;
 
 	void _destroy();
+	// A vertex of no tetrahedron has no mass, and an inverse mass of 0.
+	float _vertex_mass(uint32_t p_index) const { return base_inv_mass[p_index] > 0.0f ? 1.0f / base_inv_mass[p_index] : 0.0f; }
+	void _readd();
+	void _set_resting(bool p_resting);
+	void _update_rest(float p_dt);
+	void _flush_impulses();
 	void _recompute_normals_and_bounds();
 	static double _estimate_mesh_volume(const Vector<Vector3> &p_verts, const Vector<int32_t> &p_indices, const Transform3D &p_xform);
 
@@ -99,8 +128,13 @@ public:
 	void apply_params(const Params &p_params);
 	bool is_valid() const { return volume != nullptr; }
 
+	// Called by the space before simulate().
+	void flush_changes();
+	void wake_up();
+	bool is_sleeping() const;
+	const LocalVector<Vector3> &get_positions() const { return read_positions; }
 	// Called by the space after fetchResults(): pull deformed positions off the GPU.
-	void read_back();
+	void read_back(float p_dt);
 	// Deformed world-space position for a welded render vertex.
 	Vector3 get_vertex_position(uint32_t p_welded_index) const;
 	uint32_t welded_vertex_count() const { return welded_to_coll.size(); }

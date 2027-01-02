@@ -263,6 +263,9 @@ GodotPhysXSoftVolume3D::Params GodotPhysXSoftBody3D::_gpu_params() const {
 	p.max_speed = 30.0f;
 	p.collision_layer = collision_layer;
 	p.collision_mask = collision_mask;
+	const bool may_sleep = can_sleep && GodotPhysXProjectSettings::allow_sleep && space;
+	p.sleep_speed = may_sleep ? (float)space->get_sleep_threshold_linear() : 0.0f;
+	p.time_before_sleep = space ? (float)space->get_time_before_sleep() : 0.5f;
 	return p;
 }
 
@@ -412,7 +415,10 @@ void GodotPhysXSoftBody3D::_sync_gpu_pins() {
 	Vector<int> idx;
 	Vector<Vector3> targets;
 	for (const int rp : pinned_render_points) {
-		idx.push_back(rp);
+		if (rp >= (int)visual_vertex_count) {
+			continue;
+		}
+		idx.push_back((int)map_visual_to_physics[rp]);
 		const HashMap<int, Vector3>::ConstIterator t = pin_targets.find(rp);
 		targets.push_back(t ? t->value : Vector3(NAN, 0, 0));
 	}
@@ -649,23 +655,46 @@ void GodotPhysXSoftBody3D::_fall_asleep() {
 }
 
 // Whether the surfaces a sleeping body rests against are still where they were when it fell asleep.
-bool GodotPhysXSoftBody3D::_support_changed() {
-	_find_contacts(0.0f);
+bool GodotPhysXSoftBody3D::_support_changed(const LocalVector<Vector3> &p_positions) const {
 	if (support.size() != contact_planes.size()) {
 		return true;
 	}
-	const LocalVector<Vector3> &pos = solver.get_positions();
 	for (uint32_t i = 0; i < support.size(); i++) {
 		const Plane &was = support[i];
 		const Plane &now = contact_planes[i];
 		if (was.normal.dot(now.normal) < 0.99f && !(was.normal.is_zero_approx() && now.normal.is_zero_approx())) {
 			return true;
 		}
-		if (Math::abs(was.distance_to(pos[i]) - now.distance_to(pos[i])) > 0.001f) {
+		if (Math::abs(was.distance_to(p_positions[i]) - now.distance_to(p_positions[i])) > 0.001f) {
 			return true;
 		}
 	}
 	return false;
+}
+
+// PhysX wakes a sleeping volume that a moving body touches, but not one whose floor moves or goes away, or when gravity changes.
+void GodotPhysXSoftBody3D::_check_gpu_wake(const Vector3 &p_gravity, bool p_world_changed) {
+	const bool gravity_changed = p_gravity != last_gravity;
+	last_gravity = p_gravity;
+	if (!volume || !volume->is_sleeping()) {
+		gpu_support_known = false;
+		return;
+	}
+	if (gravity_changed) {
+		wake_up();
+		return;
+	}
+	if (gpu_support_known && !p_world_changed) {
+		return;
+	}
+	const LocalVector<Vector3> &pos = volume->get_positions();
+	space->get_direct_state()->find_point_contacts(pos, GPU_SUPPORT_REACH, collision_mask, HashSet<RID>(), contact_planes);
+	if (!gpu_support_known) {
+		support = contact_planes;
+		gpu_support_known = true;
+	} else if (_support_changed(pos)) {
+		wake_up();
+	}
 }
 
 void GodotPhysXSoftBody3D::set_sleeping(bool p_sleeping) {
@@ -678,13 +707,12 @@ void GodotPhysXSoftBody3D::set_sleeping(bool p_sleeping) {
 
 void GodotPhysXSoftBody3D::set_sleep_allowed(bool p_allowed) {
 	can_sleep = p_allowed;
-	if (!can_sleep) {
-		wake_up();
-	}
+	_apply_solver_settings(); // (which wakes it)
 }
 
 bool GodotPhysXSoftBody3D::prepare_step(double p_delta, const Vector3 &p_gravity, const LocalVector<AwakeBody> &p_awake_bodies, bool p_world_changed) {
 	if (using_gpu) {
+		_check_gpu_wake(p_gravity, p_world_changed);
 		return false; // the PxDeformableVolume advances inside px_scene->simulate()
 	}
 	// Wait for the node to hand us its world transform -- stepping from the
@@ -713,7 +741,11 @@ bool GodotPhysXSoftBody3D::prepare_step(double p_delta, const Vector3 &p_gravity
 
 void GodotPhysXSoftBody3D::step(double p_delta, const Vector3 &p_gravity) {
 	if (sleeping) {
-		if (!check_support || !_support_changed()) {
+		if (!check_support) {
+			return;
+		}
+		_find_contacts(0.0f);
+		if (!_support_changed(solver.get_positions())) {
 			return;
 		}
 		wake_up();
@@ -745,11 +777,17 @@ void GodotPhysXSoftBody3D::step(double p_delta, const Vector3 &p_gravity) {
 	}
 }
 
-void GodotPhysXSoftBody3D::read_back() {
+void GodotPhysXSoftBody3D::flush_gpu_changes() {
+	if (using_gpu && volume) {
+		volume->flush_changes();
+	}
+}
+
+void GodotPhysXSoftBody3D::read_back(float p_dt) {
 	if (!using_gpu || !volume) {
 		return;
 	}
-	volume->read_back();
+	volume->read_back(p_dt);
 	bounds = volume->get_bounds();
 }
 

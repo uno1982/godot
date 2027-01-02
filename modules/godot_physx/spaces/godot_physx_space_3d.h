@@ -98,6 +98,9 @@ class GodotPhysXSpace3D {
 	HashSet<GodotPhysXParticleFluid3D *> fluids;
 	HashSet<GodotPhysXCloth3D *> cloths;
 	HashSet<GodotPhysXSoftBody3D *> soft_bodies;
+	LocalVector<GodotPhysXSoftBody3D *> stepping_soft_bodies; // the ones step() advances now
+	void _step_soft_body(uint32_t p_index, double p_step);
+	uint32_t soft_static_timestamp = 0; // the scene's static timestamp at the last soft body step
 	LocalVector<GodotPhysXBody3D *> sync_bodies; // to notify in the next call_queries()
 	// The bodies and areas call_queries() is notifying: their callbacks run user code that may take a body or area out
 	// of the space (remove_child, free); one taken out is cleared here, so the walk skips it and never reaches a freed one.
@@ -179,6 +182,7 @@ public:
 	real_t get_sleep_energy_threshold() const {
 		return 0.5 * (sleep_threshold_linear * sleep_threshold_linear + sleep_threshold_angular * sleep_threshold_angular);
 	}
+	real_t get_sleep_threshold_linear() const { return sleep_threshold_linear; }
 	real_t get_time_before_sleep() const { return time_before_sleep; }
 
 	void set_gravity_vector(const Vector3 &p_gravity);

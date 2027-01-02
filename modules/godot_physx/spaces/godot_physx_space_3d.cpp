@@ -45,6 +45,7 @@
 #include "core/math/geometry_3d.h"
 #include "core/math/math_defs.h"
 #include "core/object/object.h"
+#include "core/object/worker_thread_pool.h"
 #include "core/os/mutex.h"
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
@@ -600,9 +601,43 @@ void GodotPhysXSpace3D::step(real_t p_step) {
 	// their deformed state off the device. CPU soft bodies advance here, after
 	// the rigid solve, so their per-vertex world query sees this step's final
 	// rigid poses.
-	for (GodotPhysXSoftBody3D *sb : soft_bodies) {
-		sb->read_back();
-		sb->step(p_step, gravity);
+	if (!soft_bodies.is_empty()) {
+		// What wakes a sleeping one: rigid bodies that moved, and actors that came, went or (static ones) moved.
+		LocalVector<GodotPhysXSoftBody3D::AwakeBody> movers;
+		movers.reserve(now_awake.size());
+		for (const GodotPhysXBody3D *body : now_awake) {
+			const PxRigidDynamic *dyn = body->get_px_actor() ? body->get_px_actor()->is<PxRigidDynamic>() : nullptr;
+			if (!dyn) {
+				continue;
+			}
+			const PxBounds3 b = dyn->getWorldBounds(1.0f);
+			if (b.isEmpty()) {
+				continue;
+			}
+			GodotPhysXSoftBody3D::AwakeBody mover;
+			mover.self = body->get_self();
+			mover.bounds = AABB(to_godot(b.minimum), to_godot(b.getDimensions()));
+			mover.bounds.merge_with(AABB(mover.bounds.position - to_godot(dyn->getLinearVelocity()) * p_step, mover.bounds.size));
+			mover.collision_layer = body->get_collision_layer();
+			movers.push_back(mover);
+		}
+		const uint32_t static_timestamp = px_scene->getSceneQueryStaticTimestamp();
+		const bool world_changed = static_timestamp != soft_static_timestamp || step_stats.actors_added > 0 || step_stats.actors_removed > 0;
+		soft_static_timestamp = static_timestamp;
+		stepping_soft_bodies.clear();
+		for (GodotPhysXSoftBody3D *sb : soft_bodies) {
+			sb->read_back();
+			if (sb->prepare_step(p_step, gravity, movers, world_changed)) {
+				stepping_soft_bodies.push_back(sb);
+			}
+		}
+		get_direct_state(); // made here: the steps below share it
+		if (stepping_soft_bodies.size() > 1) {
+			WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+			pool->wait_for_group_task_completion(pool->add_template_group_task(this, &GodotPhysXSpace3D::_step_soft_body, p_step, stepping_soft_bodies.size(), -1, true, SNAME("PhysXSoftBodies")));
+		} else if (!stepping_soft_bodies.is_empty()) {
+			_step_soft_body(0, p_step);
+		}
 	}
 
 	for (GodotPhysXBody3D *body : awake_bodies) {
@@ -1058,6 +1093,10 @@ Dictionary GodotPhysXSpace3D::get_step_stats_dictionary() const {
 	}
 	d["trigger_pairs"] = trigger_pairs;
 	return d;
+}
+
+void GodotPhysXSpace3D::_step_soft_body(uint32_t p_index, double p_step) {
+	stepping_soft_bodies[p_index]->step(p_step, gravity);
 }
 
 GodotPhysXDirectSpaceState3D *GodotPhysXSpace3D::get_direct_state() {

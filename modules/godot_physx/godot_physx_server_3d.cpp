@@ -1355,8 +1355,12 @@ void GodotPhysXServer3D::soft_body_set_state(RID p_body, PS3DE::BodyState p_stat
 	GET_SOFT_BODY_V();
 	if (p_state == PS3DE::BODY_STATE_TRANSFORM) {
 		soft_body->set_transform(p_variant);
+	} else if (p_state == PS3DE::BODY_STATE_SLEEPING) {
+		soft_body->set_sleeping(p_variant);
+	} else if (p_state == PS3DE::BODY_STATE_CAN_SLEEP) {
+		soft_body->set_sleep_allowed(p_variant);
 	}
-	// Linear/angular velocity and sleep have no meaning for a vertex cloud here.
+	// Linear/angular velocity have no meaning for a vertex cloud here.
 }
 
 Variant GodotPhysXServer3D::soft_body_get_state(RID p_body, PS3DE::BodyState p_state) const {
@@ -1371,8 +1375,9 @@ Variant GodotPhysXServer3D::soft_body_get_state(RID p_body, PS3DE::BodyState p_s
 		case PS3DE::BODY_STATE_ANGULAR_VELOCITY:
 			return Vector3();
 		case PS3DE::BODY_STATE_SLEEPING:
+			return soft_body->is_sleeping();
 		case PS3DE::BODY_STATE_CAN_SLEEP:
-			return false;
+			return soft_body->is_sleep_allowed();
 	}
 	return Variant();
 }

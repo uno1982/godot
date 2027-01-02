@@ -34,6 +34,7 @@
 #include "../spaces/godot_physx_direct_state_3d.h"
 #include "../spaces/godot_physx_space_3d.h"
 
+#include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/object/object.h"
 #include "core/os/thread.h"
@@ -47,9 +48,6 @@ GodotPhysXSoftBody3D::~GodotPhysXSoftBody3D() {
 	set_space(nullptr);
 	if (volume) {
 		memdelete(volume);
-	}
-	if (collision_sphere.is_valid()) {
-		PhysicsServer3D::get_singleton()->free_rid(collision_sphere);
 	}
 }
 
@@ -68,6 +66,7 @@ void GodotPhysXSoftBody3D::set_space(GodotPhysXSpace3D *p_space) {
 		using_gpu = false;
 	}
 	space = p_space;
+	wake_up();
 	if (space) {
 		space->register_soft_body(this);
 		if (mesh_ready) {
@@ -77,36 +76,40 @@ void GodotPhysXSoftBody3D::set_space(GodotPhysXSpace3D *p_space) {
 }
 
 void GodotPhysXSoftBody3D::_apply_solver_settings() {
+	wake_up();
 	if (using_gpu && volume) {
 		volume->apply_params(_gpu_params());
 		return;
 	}
 	XPBDClothSolver::Settings s = solver.settings;
 	s.substeps = MAX(simulation_precision, 1);
-	// linear_stiffness in [0,1] -> stretch compliance: 1 is rigid (0 compliance),
-	// lower is springier. Shear/bend ride along, softer.
-	const float k = CLAMP((float)linear_stiffness, 0.0f, 1.0f);
-	s.stretch_compliance = (1.0f - k) * 1.0e-3f;
-	s.shear_compliance = MAX(s.stretch_compliance, 2.0e-4f);
-	s.bend_compliance = 1.0e-3f + (1.0f - k) * 4.0e-3f;
+	// Edges and quad shear diagonals, no bend constraints, and linear_stiffness mapped to an XPBD compliance as Godot's Jolt soft bodies do:
+	// a classic PBD edge moved by k of its error matches XPBD's w / (w1 + w2 + compliance / dt^2) when
+	// compliance = dt^2 * (1 / k - 1) * (w1 + w2), with the vertices' mass taken as total_mass / vertex count.
+	const float k = CLAMP((float)linear_stiffness, 0.001f, 1.0f);
+	const float sdt = 1.0f / (float)Engine::get_singleton()->get_user_physics_ticks_per_second() / (float)s.substeps;
+	const float w1_plus_w2 = 2.0f * (float)MAX(solver.vertex_count(), 1) / MAX((float)total_mass, 0.001f);
+	s.bending = false;
+	s.quad_shear = true;
+	s.stretch_compliance = sdt * sdt * (1.0f / k - 1.0f) * w1_plus_w2;
 	s.damping = MAX((float)damping_coefficient, 0.0f);
 	s.drag = MAX((float)drag_coefficient, 0.0f);
 	s.lift = 0.0f;
-	// Only a guard against blow-ups, as Jolt's 500 m/s: fast vertices are swept for contacts (_refresh_contacts).
+	// Only a guard against blow-ups, as Jolt's 500 m/s: fast vertices are swept for contacts (_resolve_contacts).
 	s.max_speed = 500.0f;
-	// pressure_coefficient (Godot: ~0..100, 0 = off) preserves the rest volume;
-	// larger values just make that preservation stiffer, not bigger.
-	if (pressure_coefficient > CMP_EPSILON) {
-		s.pressure = 1.0f; // hold the rest volume
-		s.pressure_stiffness = CLAMP((float)pressure_coefficient / 60.0f, 0.05f, 1.0f);
-	} else {
-		s.pressure = 0.0f;
-	}
+	// pressure_coefficient is a gas pressure (n R T), as Godot's Jolt soft bodies: the body holds the volume where it
+	// balances gravity and its edges, and a squeezed body pushes back harder.
+	s.pressure = 0.0f;
+	s.gas_pressure = MAX((float)pressure_coefficient, 0.0f);
 	if (mesh_ready) {
 		const float area = solver.rest_surface_area();
 		s.density = area > CMP_EPSILON ? MAX((float)total_mass, 0.001f) / area : 0.2f;
 	}
 	solver.settings = s;
+	if (mesh_ready) {
+		solver.set_constraint_compliance(s.stretch_compliance); // built before the vertex count was known
+		solver.set_total_mass(MAX((float)total_mass, 0.001f)); // and maybe before the mass was
+	}
 }
 
 void GodotPhysXSoftBody3D::build_pending() {
@@ -215,6 +218,7 @@ void GodotPhysXSoftBody3D::_rebuild_from_mesh(bool p_keep_state) {
 		return;
 	}
 
+	_apply_solver_settings(); // which constraints build_mesh makes
 	solver.build_mesh(welded, welded_indices);
 	if (!solver.is_built()) {
 		return;
@@ -351,6 +355,7 @@ void GodotPhysXSoftBody3D::set_transform(const Transform3D &p_transform) {
 	const bool first_placement = !placed;
 	transform = p_transform;
 	placed = true;
+	wake_up();
 	if (mesh_ready && (using_gpu || first_placement)) {
 		// GPU: the volume bakes its placement into the cooked vertices, so any
 		// move is a rebuild. First real placement: rebuild too, so the GPU path
@@ -379,6 +384,7 @@ void GodotPhysXSoftBody3D::set_linear_stiffness(real_t p_stiffness) {
 
 void GodotPhysXSoftBody3D::set_shrinking_factor(real_t p_factor) {
 	shrinking_factor = p_factor;
+	wake_up();
 	if (mesh_ready) {
 		solver.set_rest_length_scale(1.0f - CLAMP((float)shrinking_factor, 0.0f, 0.99f));
 	}
@@ -417,6 +423,11 @@ void GodotPhysXSoftBody3D::move_point(int p_point_index, const Vector3 &p_global
 	if (p_point_index < 0) {
 		return;
 	}
+	// SoftBody3D sends its attached points every frame, moved or not: only a real move wakes the body.
+	const HashMap<int, Vector3>::ConstIterator target = pin_targets.find(p_point_index);
+	if (!target || target->value != p_global_position) {
+		wake_up();
+	}
 	pinned_render_points.insert(p_point_index); // a moved point is a pinned point
 	pin_targets[p_point_index] = p_global_position;
 	if (using_gpu) {
@@ -439,6 +450,9 @@ void GodotPhysXSoftBody3D::pin_point(int p_point_index, bool p_pin) {
 	if (p_point_index < 0) {
 		return;
 	}
+	if (p_pin != pinned_render_points.has(p_point_index)) {
+		wake_up();
+	}
 	if (p_pin) {
 		pinned_render_points.insert(p_point_index);
 	} else {
@@ -460,6 +474,7 @@ bool GodotPhysXSoftBody3D::is_point_pinned(int p_point_index) const {
 }
 
 void GodotPhysXSoftBody3D::unpin_all() {
+	wake_up();
 	pinned_render_points.clear();
 	pin_targets.clear();
 	if (using_gpu) {
@@ -482,6 +497,7 @@ void GodotPhysXSoftBody3D::apply_point_impulse(int p_point_index, const Vector3 
 	if (solver.is_pinned((int)v)) {
 		return;
 	}
+	wake_up();
 	solver.velocities_mut()[v] += p_impulse * solver.get_inverse_mass((int)v);
 }
 
@@ -498,6 +514,7 @@ void GodotPhysXSoftBody3D::apply_central_impulse(const Vector3 &p_impulse) {
 	if (n == 0) {
 		return;
 	}
+	wake_up();
 	const Vector3 dv = p_impulse / MAX((float)total_mass, 0.001f);
 	LocalVector<Vector3> &vel = solver.velocities_mut();
 	for (int i = 0; i < n; i++) {
@@ -541,139 +558,191 @@ void GodotPhysXSoftBody3D::_update_normals_and_bounds() {
 	bounds = b;
 }
 
-// One physics query per vertex per frame -- the expensive part -- caching each
-// contact as a plane. _resolve_contacts() then re-projects against those cached
-// planes every substep for free, which is what stops a fast body tunnelling
-// through thin geometry (a once-per-frame push can't).
-void GodotPhysXSoftBody3D::_refresh_contacts() {
-	const int n = solver.vertex_count();
-	contact_n.resize(n);
-	contact_p.resize(n);
-	contact_hit.resize(n);
-	for (int i = 0; i < n; i++) {
-		contact_hit[i] = 0;
-	}
-	contact_count = 0;
-
+// Before the step: one query per vertex for the surface nearest to it (the one it's deepest in), looking as far as the
+// fastest vertex can travel this frame. The solver keeps every vertex out of its surface in each substep, as Jolt does: left to sink in during
+// the step and pushed back out after it, a resting body would be squeezed and released every frame, which walks and
+// spins it in place.
+void GodotPhysXSoftBody3D::_find_contacts(float p_dt) {
+	solver.clear_contacts();
+	contact_reach = 0.0f;
 	if (!space) {
 		return;
 	}
-	PhysicsDirectSpaceState3D *ss = space->get_direct_state();
-	if (!ss) {
-		return;
+	solver.contact_radius = POINT_RADIUS;
+	solver.contact_friction = FRICTION;
+	solver.contact_after_velocity = true;
+	const LocalVector<Vector3> &vel = solver.get_velocities();
+	float fastest_sq = 0.0f;
+	for (uint32_t i = 0; i < vel.size(); i++) {
+		fastest_sq = MAX(fastest_sq, vel[i].length_squared());
 	}
-	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
-	const float radius = MAX(solver.vertex_radius(), 0.02f);
-	if (collision_sphere.is_null()) {
-		collision_sphere = ps->sphere_shape_create();
+	// Twice the radius at least: a vertex resting on a surface sits one radius out, right at the edge of a radius-sized
+	// query, and missing its surface on some frames lets it sink and be pushed back out (Jolt finds the nearest surface
+	// whatever its distance).
+	contact_reach = 2.0f * POINT_RADIUS + MIN(Math::sqrt(fastest_sq) * p_dt * 1.5f, 0.5f);
+	space->get_direct_state()->find_point_contacts(solver.get_positions(), contact_reach, collision_mask, collision_exceptions, contact_planes);
+	for (uint32_t i = 0; i < contact_planes.size(); i++) {
+		const Plane &plane = contact_planes[i];
+		if (!plane.normal.is_zero_approx() && !solver.is_pinned((int)i)) {
+			solver.set_contact((int)i, plane.get_center(), plane.normal);
+		}
 	}
-	ps->shape_set_data(collision_sphere, radius);
+}
 
-	PS3DT::ShapeParameters params;
-	params.shape_rid = collision_sphere;
-	params.collision_mask = collision_mask;
-	params.collide_with_bodies = true;
-	params.collide_with_areas = false;
-	params.exclude = collision_exceptions;
-
+// After the step: a vertex that moved farther than the query looked may have passed through a surface it never saw.
+// Cast along its path and keep it on the near side of the first surface it crossed, with the friction the solver
+// gives the vertices it held.
+void GodotPhysXSoftBody3D::_resolve_contacts(float p_dt) {
+	LocalVector<Vector3> &pos = solver.positions_mut();
+	LocalVector<Vector3> &vel = solver.velocities_mut();
+	const int n = solver.vertex_count();
+	contact_count = 0;
+	PhysicsDirectSpaceState3D *ss = space ? space->get_direct_state() : nullptr;
 	PS3DT::RayParameters ray;
 	ray.collision_mask = collision_mask;
 	ray.collide_with_bodies = true;
 	ray.collide_with_areas = false;
 	ray.exclude = collision_exceptions;
 	ray.hit_back_faces = false; // a vertex under a height field moving up would otherwise be held under it
-	const bool can_sweep = frame_start.size() == (uint32_t)n;
+	const bool can_sweep = ss && frame_start.size() == (uint32_t)n;
 
-	const LocalVector<Vector3> &pos = solver.get_positions();
 	for (int i = 0; i < n; i++) {
 		if (solver.is_pinned(i)) {
 			continue;
 		}
-		params.transform = Transform3D(Basis(), pos[i]);
-		PS3DT::ShapeRestInfo info;
-		bool found = ss->rest_info(params, &info);
-		Vector3 normal = info.normal;
-		Vector3 surface = info.point;
-		// A vertex that moved more than its radius this frame may have passed through a thin surface: the query at
-		// its end position then finds nothing, another surface further on, or the far side of the one it crossed.
-		// Cast along its path and keep it on the near side of the first surface it crossed. A vertex only dipping
-		// into a surface it slid along keeps the query's contact (in a corner that's the wall, not the floor).
+		if (solver.is_touching(i)) {
+			contact_count++; // held by the solver, which applied its friction
+			continue;
+		}
 		if (can_sweep) {
 			const Vector3 motion = pos[i] - frame_start[i];
 			const float dist = motion.length();
-			if (dist > radius) {
+			if (dist > contact_reach) {
 				ray.from = frame_start[i];
-				ray.to = pos[i] + motion * (radius / dist);
+				ray.to = pos[i] + motion * (POINT_RADIUS / dist);
 				PS3DT::RayResult hit;
 				if (ss->intersect_ray(ray, hit) && hit.normal.dot(motion) < 0.0f) {
-					const float behind = (hit.position - pos[i]).dot(hit.normal);
-					if (behind > 0.0f && (!found || behind > radius || info.normal.dot(hit.normal) < 0.0f)) {
-						found = true;
-						normal = hit.normal;
-						surface = hit.position;
+					const float sd = (pos[i] - hit.position).dot(hit.normal) - POINT_RADIUS;
+					if (sd < 0.0f) {
+						pos[i] -= hit.normal * sd;
+						contact_count++;
+						const Vector3 &normal = hit.normal;
+						const float vn = vel[i].dot(normal);
+						const Vector3 vt = vel[i] - normal * vn;
+						const float vt_len = vt.length();
+						const float keep = vt_len > 1.0e-9f ? 1.0f - MIN(FRICTION * -sd / (vt_len * p_dt), 1.0f) : 1.0f;
+						vel[i] = vt * keep + normal * MAX(vn, 0.0f);
 					}
 				}
 			}
 		}
-		if (!found) {
-			continue;
-		}
-		// Cache the plane the vertex has to stay outside of (the surface it touches, its radius out), so that
-		// _resolve_contacts() can keep it there all frame even as it moves.
-		contact_n[i] = normal;
-		contact_p[i] = surface + normal * radius;
-		const float penetration = (contact_p[i] - pos[i]).dot(normal);
-		contact_hit[i] = 1;
-		if (penetration > 0.0f) {
-			contact_count++;
-		}
 	}
 }
 
-void GodotPhysXSoftBody3D::_resolve_contacts() {
-	LocalVector<Vector3> &pos = solver.positions_mut();
-	LocalVector<Vector3> &vel = solver.velocities_mut();
-	const int n = solver.vertex_count();
-	for (int i = 0; i < n; i++) {
-		if (!contact_hit[i] || solver.is_pinned(i)) {
-			continue;
+void GodotPhysXSoftBody3D::_fall_asleep() {
+	sleeping = true;
+	for (Vector3 &v : solver.velocities_mut()) {
+		v = Vector3();
+	}
+	_find_contacts(0.0f);
+	support = contact_planes;
+}
+
+// Whether the surfaces a sleeping body rests against are still where they were when it fell asleep.
+bool GodotPhysXSoftBody3D::_support_changed() {
+	_find_contacts(0.0f);
+	if (support.size() != contact_planes.size()) {
+		return true;
+	}
+	const LocalVector<Vector3> &pos = solver.get_positions();
+	for (uint32_t i = 0; i < support.size(); i++) {
+		const Plane &was = support[i];
+		const Plane &now = contact_planes[i];
+		if (was.normal.dot(now.normal) < 0.99f && !(was.normal.is_zero_approx() && now.normal.is_zero_approx())) {
+			return true;
 		}
-		const Vector3 dir = contact_n[i];
-		const float sd = (pos[i] - contact_p[i]).dot(dir); // signed dist to surface
-		if (sd >= 0.0f) {
-			continue; // on the allowed side
+		if (Math::abs(was.distance_to(pos[i]) - now.distance_to(pos[i])) > 0.001f) {
+			return true;
 		}
-		pos[i] -= dir * sd; // back up to the surface plane
-		const float vn = vel[i].dot(dir);
-		const Vector3 v_tangent = vel[i] - dir * vn;
-		// Light kinetic friction only -- a body slides down a ramp freely.
-		// Settling (resting creep/spin) is handled by _damp_rigid_drift(), so
-		// this must NOT clamp slow tangential motion or a body can't get moving.
-		vel[i] = v_tangent * 0.88f + dir * MAX(vn, 0.0f);
+	}
+	return false;
+}
+
+void GodotPhysXSoftBody3D::set_sleeping(bool p_sleeping) {
+	if (!p_sleeping) {
+		wake_up();
+	} else if (!using_gpu && mesh_ready && placed && !sleeping) {
+		_fall_asleep();
 	}
 }
 
-void GodotPhysXSoftBody3D::step(double p_delta, const Vector3 &p_gravity) {
+void GodotPhysXSoftBody3D::set_sleep_allowed(bool p_allowed) {
+	can_sleep = p_allowed;
+	if (!can_sleep) {
+		wake_up();
+	}
+}
+
+bool GodotPhysXSoftBody3D::prepare_step(double p_delta, const Vector3 &p_gravity, const LocalVector<AwakeBody> &p_awake_bodies, bool p_world_changed) {
 	if (using_gpu) {
-		return; // the PxDeformableVolume advances inside px_scene->simulate()
+		return false; // the PxDeformableVolume advances inside px_scene->simulate()
 	}
 	// Wait for the node to hand us its world transform -- stepping from the
 	// mesh-local rest pose would drop the body through the floor and the
 	// collision pass would then fling it out.
 	if (!mesh_ready || !placed || p_delta <= 0.0) {
-		return;
+		return false;
 	}
+	if (p_gravity != last_gravity) {
+		last_gravity = p_gravity;
+		wake_up();
+	}
+	// A moving body at this one keeps it awake, as on Jolt.
+	const AABB reach = bounds.grow(2.0f * POINT_RADIUS);
+	disturbed = false;
+	for (const AwakeBody &body : p_awake_bodies) {
+		if ((collision_mask & body.collision_layer) && reach.intersects(body.bounds) && !collision_exceptions.has(body.self)) {
+			disturbed = true;
+			wake_up();
+			break;
+		}
+	}
+	check_support = sleeping && p_world_changed;
+	return !sleeping || check_support;
+}
+
+void GodotPhysXSoftBody3D::step(double p_delta, const Vector3 &p_gravity) {
+	if (sleeping) {
+		if (!check_support || !_support_changed()) {
+			return;
+		}
+		wake_up();
+	}
+
 	const LocalVector<Vector3> &start = solver.get_positions();
 	frame_start.resize(start.size());
 	for (uint32_t i = 0; i < start.size(); i++) {
 		frame_start[i] = start[i];
 	}
+	_find_contacts((float)p_delta);
 	solver.step((float)p_delta, p_gravity, Vector3());
-	// One contact query per frame, then project positions out; vertices that moved far are swept along their path.
-	_refresh_contacts();
-	_resolve_contacts();
+	_resolve_contacts((float)p_delta);
 	_damp_rigid_drift();
 	_update_normals_and_bounds();
+
+	const float threshold = (float)space->get_sleep_threshold_linear();
+	float fastest_sq = 0.0f;
+	for (const Vector3 &v : solver.get_velocities()) {
+		fastest_sq = MAX(fastest_sq, v.length_squared());
+	}
+	if (disturbed || !can_sleep || !GodotPhysXProjectSettings::allow_sleep || fastest_sq >= threshold * threshold) {
+		rest_time = 0.0f;
+		return;
+	}
+	rest_time += (float)p_delta;
+	if (rest_time >= (float)space->get_time_before_sleep()) {
+		_fall_asleep();
+	}
 }
 
 void GodotPhysXSoftBody3D::read_back() {

@@ -60,6 +60,10 @@ public:
 		float drag = 1.0f; // air drag normal to each triangle
 		float lift = 0.2f; // sideways push from air flowing across a triangle
 		float density = 0.2f; // kg/m^2, sets per-vertex mass
+		bool bending = true; // build_mesh adds bend constraints across adjacent triangles
+		// build_mesh adds the other diagonal of two triangles that form a flat quad, as Jolt's shear constraints (within
+		// 8 degrees of flat and square), with the stretch compliance.
+		bool quad_shear = false;
 		// Closed-mesh volume preservation. `pressure` is the target enclosed
 		// volume as a fraction of the rest volume: 0 disables the constraint
 		// (plain cloth), 1 holds the rest shape, >1 inflates. `pressure_stiffness`
@@ -68,6 +72,9 @@ public:
 		float pressure = 0.0f;
 		float pressure_stiffness = 0.5f;
 		float max_speed = 0.0f; // 0 = uncapped; else clamps per-vertex speed
+		// Gas pressure as Jolt's soft bodies (n R T): each substep every face is pushed out by
+		// gas_pressure / volume * its area. 0 = off (then `pressure` above may hold the volume instead).
+		float gas_pressure = 0.0f;
 	};
 
 	Settings settings;
@@ -108,6 +115,14 @@ public:
 	const Vector3 &get_contact_normal(int p_vertex) const { return contact_normal[p_vertex]; }
 	const Vector3 &get_contact_point(int p_vertex) const { return contact_point[p_vertex]; }
 	float contact_radius = 0.0f; // distance kept from a contact surface
+	// Coulomb friction against contact surfaces, applied in each substep as Jolt's soft bodies do (Mueller et al.,
+	// "Detailed Rigid Body Simulation with Extended Position Based Dynamics"): a vertex pushed out of its surface by d
+	// loses up to contact_friction * d / dt of its sliding speed. 0 leaves friction to the caller.
+	float contact_friction = 0.0f;
+	// Jolt's order: each substep takes its velocities from the constrained motion first, then pushes vertices out of their
+	// contact surfaces without turning the push into speed (the normal velocity is removed, friction applied). False:
+	// push out first, so the push counts in the velocity.
+	bool contact_after_velocity = false;
 
 	// Advance the simulation. p_wind is a world-space air velocity.
 	void step(float p_dt, const Vector3 &p_gravity, const Vector3 &p_wind);
@@ -121,6 +136,10 @@ public:
 	float vertex_radius() const { return thickness; }
 	// Total rest surface area, for turning a target total mass into an areal density.
 	float rest_surface_area() const;
+	// Set every constraint's compliance (a mesh built without bending has only its edges).
+	void set_constraint_compliance(float p_compliance);
+	// Scale the vertex masses (by area, from build_mesh) to add up to this.
+	void set_total_mass(float p_mass);
 	// Scale every constraint's rest length (SoftBody3D shrinking_factor).
 	void set_rest_length_scale(float p_scale);
 
@@ -158,5 +177,6 @@ private:
 	void _finalize();
 	void _apply_aero(float p_dt, const Vector3 &p_wind);
 	void _solve_volume(float p_sdt);
+	void _apply_gas_pressure(float p_sdt);
 	float _mesh_volume(const LocalVector<Vector3> &p_pos) const;
 };

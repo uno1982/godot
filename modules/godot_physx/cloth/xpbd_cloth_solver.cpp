@@ -87,6 +87,29 @@ float XPBDClothSolver::rest_surface_area() const {
 	return (float)area;
 }
 
+void XPBDClothSolver::set_total_mass(float p_mass) {
+	double total = 0.0;
+	for (const float w : base_inv_mass) {
+		if (w > 0.0f) {
+			total += 1.0 / w;
+		}
+	}
+	if (total <= 0.0 || p_mass <= 0.0f) {
+		return;
+	}
+	const float scale = (float)(total / p_mass);
+	for (uint32_t i = 0; i < base_inv_mass.size(); i++) {
+		base_inv_mass[i] *= scale;
+		inv_mass[i] *= scale; // a pinned vertex stays at 0
+	}
+}
+
+void XPBDClothSolver::set_constraint_compliance(float p_compliance) {
+	for (uint32_t i = 0; i < constraints.size(); i++) {
+		constraints[i].compliance = p_compliance;
+	}
+}
+
 void XPBDClothSolver::set_rest_length_scale(float p_scale) {
 	if (p_scale <= 0.0f || Math::is_equal_approx(p_scale, applied_rest_scale)) {
 		return;
@@ -186,6 +209,7 @@ void XPBDClothSolver::build_mesh(const PackedVector3Array &p_positions, const Pa
 	// Unique edges -> structural constraints; edge -> the two opposite vertices
 	// of its adjacent triangles -> bending constraints.
 	HashMap<uint64_t, int> edge_other; // packed (min,max) -> opposite vertex of the first tri seen
+	HashMap<uint64_t, int> edge_face; // packed (min,max) -> first index of that triangle
 	auto key = [](int a, int b) -> uint64_t {
 		const uint32_t lo = MIN(a, b);
 		const uint32_t hi = MAX(a, b);
@@ -209,8 +233,31 @@ void XPBDClothSolver::build_mesh(const PackedVector3Array &p_positions, const Pa
 			HashMap<uint64_t, int>::Iterator it = edge_other.find(k);
 			if (it == edge_other.end()) {
 				edge_other[k] = opp;
+				edge_face[k] = t;
 			} else if (it->value != opp) {
-				_add_constraint(it->value, opp, bend);
+				if (settings.bending) {
+					_add_constraint(it->value, opp, bend);
+				}
+				if (settings.quad_shear) {
+					// Jolt's test: the faces within 8 degrees of one plane, the diagonals within 8 degrees of square.
+					const int f0 = edge_face[k];
+					const Vector3 &p0 = rest_positions[indices[f0]];
+					const Vector3 n0 = (rest_positions[indices[f0 + 2]] - p0).cross(rest_positions[indices[f0 + 1]] - p0);
+					const Vector3 &q0 = rest_positions[v[0]];
+					const Vector3 n1 = (rest_positions[v[2]] - q0).cross(rest_positions[v[1]] - q0);
+					const float sin_tol = Math::sin(Math::deg_to_rad(8.0f));
+					const float cos_tol = Math::cos(Math::deg_to_rad(8.0f));
+					const float n_dot = n0.dot(n1);
+					if (n_dot > 0.0f && n_dot * n_dot > cos_tol * cos_tol * n0.length_squared() * n1.length_squared()) {
+						const Vector3 &corner = rest_positions[MIN(a, b)];
+						const Vector3 d0 = rest_positions[it->value] - corner;
+						const Vector3 d1 = rest_positions[opp] - corner;
+						const float d_dot = d0.dot(d1);
+						if (d_dot * d_dot < sin_tol * sin_tol * d0.length_squared() * d1.length_squared()) {
+							_add_constraint(it->value, opp, stretch);
+						}
+					}
+				}
 			}
 		}
 	}
@@ -266,6 +313,31 @@ void XPBDClothSolver::_finalize() {
 // One global XPBD volume constraint: C = V(x) - pressure * rest_volume, with the
 // per-vertex gradient dV/dx_i accumulated from the incident triangles. Keeps a
 // closed soft body from pancaking under gravity and lets pressure > 1 inflate it.
+void XPBDClothSolver::_apply_gas_pressure(float p_sdt) {
+	if (settings.gas_pressure <= 0.0f || indices.size() < 3) {
+		return;
+	}
+	double six_volume = 0.0;
+	for (uint32_t t = 0; t + 2 < indices.size(); t += 3) {
+		six_volume += (double)positions[indices[t]].dot(positions[indices[t + 1]].cross(positions[indices[t + 2]]));
+	}
+	if (Math::abs(six_volume) < 1.0e-9) {
+		return;
+	}
+	// p = n R T / V, impulse = p * A * dt along the face normal. The sign of the volume follows the winding, so the
+	// push points out either way.
+	const float coefficient = (float)(settings.gas_pressure * p_sdt / six_volume);
+	for (uint32_t t = 0; t + 2 < indices.size(); t += 3) {
+		const int a = indices[t];
+		const int b = indices[t + 1];
+		const int c = indices[t + 2];
+		const Vector3 impulse = (positions[b] - positions[a]).cross(positions[c] - positions[a]) * coefficient;
+		velocities[a] += impulse * inv_mass[a];
+		velocities[b] += impulse * inv_mass[b];
+		velocities[c] += impulse * inv_mass[c];
+	}
+}
+
 void XPBDClothSolver::_solve_volume(float p_sdt) {
 	if (settings.pressure <= 0.0f || Math::is_zero_approx(rest_volume) || indices.size() < 3) {
 		return;
@@ -441,6 +513,8 @@ void XPBDClothSolver::step(float p_dt, const Vector3 &p_gravity, const Vector3 &
 	}
 
 	for (int s = 0; s < substeps; s++) {
+		_apply_gas_pressure(sdt);
+
 		// Integrate.
 		const float pin_t = (float)(s + 1) / (float)substeps;
 		for (int i = 0; i < n; i++) {
@@ -484,7 +558,7 @@ void XPBDClothSolver::step(float p_dt, const Vector3 &p_gravity, const Vector3 &
 		_solve_volume(sdt);
 
 		// Contact planes: keep each vertex on the outside of the surface it touched at the start of the step.
-		for (int i = 0; i < n; i++) {
+		for (int i = 0; i < n && !contact_after_velocity; i++) {
 			if (!contact[i] || inv_mass[i] == 0.0f) {
 				continue;
 			}
@@ -511,6 +585,29 @@ void XPBDClothSolver::step(float p_dt, const Vector3 &p_gravity, const Vector3 &
 				}
 			}
 			velocities[i] = v;
+		}
+
+		if (contact_after_velocity) {
+			for (int i = 0; i < n; i++) {
+				if (!contact[i] || inv_mass[i] == 0.0f) {
+					continue;
+				}
+				const Vector3 &cn = contact_normal[i];
+				const float d = (positions[i] - contact_point[i]).dot(cn) - contact_radius;
+				if (d >= 0.0f) {
+					continue;
+				}
+				positions[i] -= cn * d; // the next substep starts here, so this doesn't become speed
+				contact[i] = 2; // touching
+				Vector3 &v = velocities[i];
+				const float vn = v.dot(cn);
+				const Vector3 vt = v - cn * vn;
+				const float vt_len = vt.length();
+				if (vt_len > 1.0e-9f) {
+					v -= vt * MIN(contact_friction * -d * inv_sdt / vt_len, 1.0f); // Coulomb friction
+				}
+				v -= cn * vn; // no restitution
+			}
 		}
 	}
 }

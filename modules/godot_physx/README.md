@@ -1387,9 +1387,15 @@ Each soft body resolves independently to one of two paths:
   is soft and transient — a stack slowly compacts).
 - **CPU** — the same XPBD solver as CPU cloth (`cloth/`), over the welded render
   mesh. Edge constraints hold the shape; `pressure_coefficient > 0` adds a
-  volume constraint that keeps a closed mesh from collapsing. Collision against
-  rigid bodies is a per-vertex `PhysicsDirectSpaceState3D` query. Soft bodies do
+  gas pressure that keeps a closed mesh from collapsing. Each vertex collides
+  with the rigid body surface nearest to it. Soft bodies do
   **not** collide with each other on this path (same as Jolt and Godot Physics).
+
+The CPU path follows Godot's Jolt soft bodies: `pressure_coefficient` is a gas
+pressure, points are 1 cm in radius with a friction of 1, and a body at rest
+falls asleep. It wakes for an impulse, a changed property, a body moving at it,
+or its support moving or going away. Bodies step in parallel on the worker
+threads.
 
 `physics/physx_3d/soft_body/mode` picks the path: `Auto` (default — GPU when the
 mesh tetrahedralizes and CUDA is present, else CPU, decided per body), `CPU`, or

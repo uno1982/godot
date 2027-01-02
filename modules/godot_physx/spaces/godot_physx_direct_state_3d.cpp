@@ -604,6 +604,32 @@ void query_contacts(const PxGeometry &p_shape, const PxTransform &p_pose, const 
 	}
 }
 
+// If a collider's contacts go deeper than r_deepest: the new depth, and where, at the middle of the contacts that face
+// the same way there (a box flat on a wall: the middle of where they meet, not one of its corners).
+bool deeper_contact(const LocalVector<QueryContact> &p_contacts, real_t &r_deepest, Vector3 &r_point, Vector3 &r_normal) {
+	const QueryContact *best = nullptr;
+	for (const QueryContact &contact : p_contacts) {
+		if (best == nullptr || contact.depth > best->depth) {
+			best = &contact;
+		}
+	}
+	if (best == nullptr || best->depth <= r_deepest) {
+		return false;
+	}
+	Vector3 middle;
+	int count = 0;
+	for (const QueryContact &contact : p_contacts) {
+		if (contact.depth > best->depth - 0.001 && contact.normal.dot(best->normal) > 0.999) {
+			middle += contact.on_collider;
+			count++;
+		}
+	}
+	r_deepest = best->depth;
+	r_point = middle / count;
+	r_normal = best->normal;
+	return true;
+}
+
 } //namespace
 
 bool GodotPhysXDirectSpaceState3D::intersect_ray(const PS3DT::RayParameters &p_parameters, PS3DT::RayResult &r_result) {
@@ -881,34 +907,14 @@ bool GodotPhysXDirectSpaceState3D::rest_info(const PS3DT::ShapeParameters &p_par
 	const PxTransform pose = to_px(p_parameters.transform) * g.local_pose;
 	scene->overlap(g.geom.any(), pose, buf, fd, &filter);
 
-	// The collider it's deepest in, at the middle of the contacts that face the same way there (a box flat on a wall:
-	// the middle of where they meet, not one of its corners).
 	const PxOverlapHit *deepest_hit = nullptr;
 	real_t deepest = -1.0;
 	LocalVector<QueryContact> contacts;
 	for (PxU32 i = 0; i < buf.getNbTouches(); i++) {
 		query_contacts(g.geom.any(), pose, buf.getTouch(i), contacts);
-		const QueryContact *best = nullptr;
-		for (const QueryContact &contact : contacts) {
-			if (best == nullptr || contact.depth > best->depth) {
-				best = &contact;
-			}
+		if (deeper_contact(contacts, deepest, r_info->point, r_info->normal)) {
+			deepest_hit = &buf.getTouch(i);
 		}
-		if (best == nullptr || best->depth <= deepest) {
-			continue;
-		}
-		Vector3 middle;
-		int count = 0;
-		for (const QueryContact &contact : contacts) {
-			if (contact.depth > best->depth - 0.001 && contact.normal.dot(best->normal) > 0.999) {
-				middle += contact.on_collider;
-				count++;
-			}
-		}
-		deepest = best->depth;
-		deepest_hit = &buf.getTouch(i);
-		r_info->point = middle / count;
-		r_info->normal = best->normal;
 	}
 	if (deepest_hit == nullptr) {
 		return false;
@@ -920,6 +926,71 @@ bool GodotPhysXDirectSpaceState3D::rest_info(const PS3DT::ShapeParameters &p_par
 	r_info->shape = shape_index_of(deepest_hit->shape);
 	r_info->linear_velocity = o.body ? o.body->get_velocity_at_position(r_info->point) : Vector3();
 	return true;
+}
+
+void GodotPhysXDirectSpaceState3D::find_point_contacts(const LocalVector<Vector3> &p_points, real_t p_radius, uint32_t p_collision_mask, const HashSet<RID> &p_exclude, LocalVector<Plane> &r_planes) const {
+	r_planes.resize(p_points.size());
+	for (Plane &plane : r_planes) {
+		plane = Plane();
+	}
+	PxScene *scene = space ? space->get_px_scene() : nullptr;
+	if (!scene || p_points.is_empty()) {
+		return;
+	}
+
+	AABB bounds(p_points[0], Vector3());
+	for (const Vector3 &point : p_points) {
+		bounds.expand_to(point);
+	}
+	bounds.grow_by(p_radius);
+	if (!bounds.is_finite()) {
+		return;
+	}
+
+	QueryFilter filter;
+	filter.exclude = &p_exclude;
+	filter.collision_mask = p_collision_mask;
+	const PxQueryFilterData fd(PxQueryFlag::eSTATIC | PxQueryFlag::eDYNAMIC | PxQueryFlag::ePREFILTER | PxQueryFlag::eNO_BLOCK);
+	LocalVector<PxOverlapHit> touches;
+	PxU32 touch_count = 0;
+	for (PxU32 room = 32;; room *= 4) {
+		touches.resize(room);
+		PxOverlapBuffer buf(touches.ptr(), room);
+		scene->overlap(PxBoxGeometry(to_px(bounds.size * 0.5)), PxTransform(to_px(bounds.get_center())), buf, fd, &filter);
+		touch_count = buf.getNbTouches();
+		if (touch_count < room || room >= 8192) {
+			break;
+		}
+	}
+	if (touch_count == 0) {
+		return;
+	}
+
+	LocalVector<PxBounds3> touch_bounds;
+	touch_bounds.resize(touch_count);
+	for (PxU32 i = 0; i < touch_count; i++) {
+		const PxTransform pose = touches[i].actor->getGlobalPose() * touches[i].shape->getLocalPose();
+		PxGeometryQuery::computeGeomBounds(touch_bounds[i], touches[i].shape->getGeometry(), pose, (float)p_radius, 1.0f);
+	}
+
+	const PxSphereGeometry sphere((PxReal)p_radius);
+	LocalVector<QueryContact> contacts;
+	for (uint32_t i = 0; i < p_points.size(); i++) {
+		const PxTransform pose(to_px(p_points[i]));
+		real_t deepest = -1.0;
+		Vector3 point;
+		Vector3 normal;
+		for (PxU32 k = 0; k < touch_count; k++) {
+			if (!touch_bounds[k].contains(pose.p)) {
+				continue;
+			}
+			query_contacts(sphere, pose, touches[k], contacts);
+			deeper_contact(contacts, deepest, point, normal);
+		}
+		if (normal.is_finite() && normal.length_squared() > 0.25) {
+			r_planes[i] = Plane(normal.normalized(), point);
+		}
+	}
 }
 
 Vector3 GodotPhysXDirectSpaceState3D::get_closest_point_to_object_volume(RID p_object, const Vector3 p_point) const {

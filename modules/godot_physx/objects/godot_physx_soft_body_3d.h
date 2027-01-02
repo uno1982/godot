@@ -34,6 +34,7 @@
 #include "godot_physx_soft_volume_3d.h"
 
 #include "core/math/aabb.h"
+#include "core/math/plane.h"
 #include "core/math/transform_3d.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
@@ -98,14 +99,24 @@ class GodotPhysXSoftBody3D {
 	real_t damping_coefficient = 0.01;
 	real_t drag_coefficient = 0.0;
 
-	RID collision_sphere; // lazily created shape for the per-vertex query
-	// Per-vertex world-contact cache, refreshed once per frame and re-projected
-	// against every substep (anti-tunnelling).
-	LocalVector<Vector3> contact_n;
-	LocalVector<Vector3> contact_p;
-	LocalVector<uint8_t> contact_hit;
+	// Each vertex is a sphere this big against the world, as Jolt's soft_body_point_radius default.
+	static constexpr float POINT_RADIUS = 0.01f;
+	// Coulomb friction against the world, as Godot's Jolt soft bodies (which set 1).
+	static constexpr float FRICTION = 1.0f;
+	float contact_reach = 0.0f; // how far this frame's query looked (POINT_RADIUS + the fastest vertex's travel)
 	LocalVector<Vector3> frame_start; // solver positions before the step, for the sweep
-	int contact_count = 0; // penetrating vertices at the last refresh
+	int contact_count = 0; // vertices in contact after the last step
+	LocalVector<Plane> contact_planes; // per vertex: the surface the last query found (zero normal: none)
+
+	// Sleep: a body whose every vertex stayed slower than the space's sleep threshold for its time before sleep isn't
+	// stepped until something wakes it.
+	bool sleeping = false;
+	bool can_sleep = true;
+	float rest_time = 0.0f;
+	Vector3 last_gravity;
+	LocalVector<Plane> support; // contact_planes when it fell asleep
+	bool disturbed = false; // a moving body is at this one
+	bool check_support = false;
 
 	void _apply_solver_settings();
 	// p_keep_state carries the live CPU sim over when only the mesh handle
@@ -115,12 +126,21 @@ class GodotPhysXSoftBody3D {
 	bool _try_build_gpu(const PackedVector3Array &p_welded, const PackedInt32Array &p_indices);
 	GodotPhysXSoftVolume3D::Params _gpu_params() const;
 	void _sync_gpu_pins(); // push pinned_render_points / pin_targets to the volume
-	void _refresh_contacts();
-	void _resolve_contacts();
+	void _find_contacts(float p_dt);
+	void _resolve_contacts(float p_dt);
 	void _damp_rigid_drift();
 	void _update_normals_and_bounds();
+	void _fall_asleep();
+	bool _support_changed();
 
 public:
+	// A rigid body that moved in this step, for waking the soft bodies near it.
+	struct AwakeBody {
+		RID self;
+		AABB bounds; // swept over the step
+		uint32_t collision_layer = 0;
+	};
+
 	GodotPhysXSoftBody3D() {}
 	~GodotPhysXSoftBody3D();
 
@@ -146,10 +166,19 @@ public:
 
 	void set_collision_layer(uint32_t p_layer) { collision_layer = p_layer; }
 	uint32_t get_collision_layer() const { return collision_layer; }
-	void set_collision_mask(uint32_t p_mask) { collision_mask = p_mask; }
+	void set_collision_mask(uint32_t p_mask) {
+		collision_mask = p_mask;
+		wake_up();
+	}
 	uint32_t get_collision_mask() const { return collision_mask; }
-	void add_collision_exception(const RID &p_body) { collision_exceptions.insert(p_body); }
-	void remove_collision_exception(const RID &p_body) { collision_exceptions.erase(p_body); }
+	void add_collision_exception(const RID &p_body) {
+		collision_exceptions.insert(p_body);
+		wake_up();
+	}
+	void remove_collision_exception(const RID &p_body) {
+		collision_exceptions.erase(p_body);
+		wake_up();
+	}
 	const HashSet<RID> &get_collision_exceptions() const { return collision_exceptions; }
 
 	void set_ray_pickable(bool p_enable) { ray_pickable = p_enable; }
@@ -182,9 +211,23 @@ public:
 
 	bool is_gpu() const { return using_gpu; }
 
+	// CPU path only: a GPU volume's sleep is PhysX's own.
+	bool is_sleeping() const { return sleeping; }
+	void set_sleeping(bool p_sleeping);
+	void wake_up() {
+		sleeping = false;
+		rest_time = 0.0f;
+	}
+	bool is_sleep_allowed() const { return can_sleep; }
+	void set_sleep_allowed(bool p_allowed);
+
 	// Driven by the space each step: step() advances the CPU path (no-op on
 	// GPU); read_back() pulls the GPU volume's deformed state after
 	// fetchResults() (no-op on CPU).
+	// Before step(): wakes the body if it has to, and returns whether it needs the step. p_world_changed: actors came,
+	// went or (static ones) moved since the last one.
+	bool prepare_step(double p_delta, const Vector3 &p_gravity, const LocalVector<AwakeBody> &p_awake_bodies, bool p_world_changed);
+	// Several bodies step at once, on the worker threads: it only reads the scene.
 	void step(double p_delta, const Vector3 &p_gravity);
 	void read_back();
 	// Feed deformed positions/normals to the render mesh.

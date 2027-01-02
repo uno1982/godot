@@ -404,7 +404,7 @@ void GodotPhysXCloth3D::set_pinned(const Vector<int32_t> &p_pinned_indices) {
 		Ext::PxCudaHelpersExt::copyHToD(*cuda, surface->getPositionInvMassBufferD(), hp, vertex_count);
 		surface->markDirty(PxDeformableSurfaceDataFlag::ePOSITION_INVMASS);
 		read_asleep = false;
-	surface->setWakeCounter(CLOTH_WAKE_SECONDS); // a sleeping surface ignores the new masses
+		surface->setWakeCounter(CLOTH_WAKE_SECONDS); // a sleeping surface ignores the new masses
 	} else {
 		PxDeformableSurfaceExt::copyToDevice(*surface, PxDeformableSurfaceDataFlag::ePOSITION_INVMASS, vertex_count, hp, hv, nullptr);
 	}

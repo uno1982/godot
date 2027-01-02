@@ -201,7 +201,6 @@ bool GodotPhysXSoftVolume3D::build(GodotPhysXSpace3D *p_space, const Vector<Vect
 	time_before_sleep = p_params.time_before_sleep;
 	_set_resting(false);
 
-
 	// Host mirror: place, mass, push to device, then free (we keep only a
 	// readback buffer of our own).
 	PxVec4 *sim_pos = nullptr;
